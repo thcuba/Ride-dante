@@ -1,0 +1,6 @@
+{
+  "name": "Dante Control Linux",
+  "description": "Replica completa di Dante Controller per Linux con matrice di routing audio, sincronizzazione PTPv2, gestione flussi multicast, AES67, preset XML e diagnostica di rete nativa.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
