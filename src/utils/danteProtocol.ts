@@ -1,19 +1,51 @@
 import type { DanteDevice, MulticastFlow } from '../types/dante';
+import {
+  encodeArcAddMulticastFlow,
+  encodeArcAddSubscription,
+  encodeArcClearSubscription,
+  encodeArcDeleteMulticastFlow,
+  encodeArcGetDeviceName,
+  encodeArcSetAes67Config,
+  encodeArcSetClockConfig,
+  encodeArcSetDeviceLock,
+  encodeArcSetDeviceName,
+  encodeArcSetEncoding,
+  encodeArcSetIdentify,
+  encodeArcSetLatency,
+  encodeArcSetNetworkConfig,
+  encodeArcSetRxChannelName,
+  encodeArcSetSampleRate,
+  encodeArcSetSwitchMode,
+  encodeArcSetTxChannelName,
+  formatWireHexDump,
+} from './danteWire.ts';
 
 /**
  * Dante ARC (Audio Routing & Control) standard opcodes (UDP port 4440).
  * Community-documented wire format for unmanaged Dante networks.
  */
 export enum DanteArcOpcode {
+  GetChannelCount = 0x1000,
   GetDeviceInfo = 0x1001,
   GetDeviceName = 0x1002,
   SetDeviceName = 0x1003,
+  SetSampleRate = 0x1004,
+  SetEncoding = 0x1005,
+  SetLatency = 0x1100,
+  SetClockConfig = 0x1200,
+  SetAes67Config = 0x1210,
+  SetNetworkConfig = 0x1300,
+  SetSwitchMode = 0x1304,
+  SetIdentify = 0x1400,
+  SetDeviceLock = 0x1410,
   GetTxChannelInfo = 0x2000,
   SetTxChannelName = 0x2010,
+  AddMulticastFlow = 0x2200,
+  DeleteMulticastFlow = 0x2204,
   GetRxChannelInfo = 0x3000,
+  SetRxChannelName = 0x3001,
   AddSubscription = 0x3010,
   ClearSubscription = 0x3014,
-  SetSampleRate = 0x1004,
 }
 
 export interface DecodedArcPacket {
@@ -44,10 +76,6 @@ function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function writeUtf8(str: string): Uint8Array {
-  return new TextEncoder().encode(str);
-}
-
 function readAsciiZ(bytes: Uint8Array, offset: number): string {
   let end = offset;
   while (end < bytes.length && bytes[end] !== 0) end++;
@@ -56,6 +84,8 @@ function readAsciiZ(bytes: Uint8Array, offset: number): string {
 
 function getOpcodeName(opcode: number): string {
   switch (opcode) {
+    case DanteArcOpcode.GetChannelCount:
+      return 'GET_CHANNEL_COUNT';
     case DanteArcOpcode.GetDeviceInfo:
       return 'GET_DEVICE_INFO';
     case DanteArcOpcode.GetDeviceName:
@@ -68,12 +98,34 @@ function getOpcodeName(opcode: number): string {
       return 'SET_TX_CHANNEL_NAME';
     case DanteArcOpcode.GetRxChannelInfo:
       return 'GET_RX_CHANNELS';
+    case DanteArcOpcode.SetRxChannelName:
+      return 'SET_RX_CHANNEL_NAME';
     case DanteArcOpcode.AddSubscription:
       return 'ADD_SUBSCRIPTION';
     case DanteArcOpcode.ClearSubscription:
       return 'CLEAR_SUBSCRIPTION';
     case DanteArcOpcode.SetSampleRate:
       return 'SET_SAMPLE_RATE';
+    case DanteArcOpcode.SetEncoding:
+      return 'SET_ENCODING';
+    case DanteArcOpcode.SetLatency:
+      return 'SET_LATENCY';
+    case DanteArcOpcode.SetClockConfig:
+      return 'SET_CLOCK_CONFIG';
+    case DanteArcOpcode.SetAes67Config:
+      return 'SET_AES67_CONFIG';
+    case DanteArcOpcode.SetNetworkConfig:
+      return 'SET_NETWORK_CONFIG';
+    case DanteArcOpcode.SetSwitchMode:
+      return 'SET_SWITCH_MODE';
+    case DanteArcOpcode.SetIdentify:
+      return 'SET_IDENTIFY';
+    case DanteArcOpcode.SetDeviceLock:
+      return 'SET_DEVICE_LOCK';
+    case DanteArcOpcode.AddMulticastFlow:
+      return 'ADD_MULTICAST_FLOW';
+    case DanteArcOpcode.DeleteMulticastFlow:
+      return 'DELETE_MULTICAST_FLOW';
     default:
       return `OPCODE_0x${opcode.toString(16).padStart(4, '0').toUpperCase()}`;
   }
@@ -83,23 +135,7 @@ function getOpcodeName(opcode: number): string {
  * Formats a byte array into a Wireshark-style canonical hex + ASCII dump.
  */
 export function formatHexDump(bytes: Uint8Array): string {
-  const lines: string[] = [];
-  for (let i = 0; i < bytes.length; i += 16) {
-    const slice = bytes.slice(i, i + 16);
-    const offset = i.toString(16).padStart(4, '0');
-    const hexParts: string[] = [];
-    for (let j = 0; j < 16; j++) {
-      if (j < slice.length) {
-        hexParts.push(slice[j].toString(16).padStart(2, '0'));
-      } else {
-        hexParts.push('  ');
-      }
-      if (j === 7) hexParts.push('');
-    }
-    const ascii = Array.from(slice, (b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.')).join('');
-    lines.push(`${offset}  ${hexParts.join(' ')}  |${ascii}|`);
-  }
-  return lines.join('\n');
+  return formatWireHexDump(bytes, 256);
 }
 
 /**
@@ -122,85 +158,65 @@ export function buildArcPacket(
   return buf;
 }
 
-/**
- * Encodes an ARC Add Subscription (0x3010) packet carrying rxChannelId + txChannelLabel@txDeviceName.
- */
 export function encodeArcSubscriptionPacket(
   sequenceId: number,
   rxChannelId: number,
   txChannelLabel: string,
   txDeviceName: string
 ): Uint8Array {
-  const chBytes = writeUtf8(txChannelLabel);
-  const devBytes = writeUtf8(txDeviceName);
-  // Layout: [0x00, 0x00, rxChHi, rxChLo, chOffsetHi, chOffsetLo, devOffsetHi, devOffsetLo, ...strings]
-  const headerPayloadLen = 8;
-  const chOffset = 8 + headerPayloadLen; // offset relative to start of ARC frame
-  const devOffset = chOffset + chBytes.length + 1;
-  const payload = new Uint8Array(headerPayloadLen + chBytes.length + 1 + devBytes.length + 1);
-  const view = new DataView(payload.buffer);
-  view.setUint16(0, 0x0001, false); // subscription count = 1
-  view.setUint16(2, rxChannelId & 0xffff, false);
-  view.setUint16(4, chOffset, false);
-  view.setUint16(6, devOffset, false);
-  payload.set(chBytes, headerPayloadLen);
-  payload[headerPayloadLen + chBytes.length] = 0x00;
-  payload.set(devBytes, headerPayloadLen + chBytes.length + 1);
-  payload[payload.length - 1] = 0x00;
-  return buildArcPacket(DanteArcOpcode.AddSubscription, sequenceId, payload);
+  return encodeArcAddSubscription(sequenceId, rxChannelId, txChannelLabel, txDeviceName);
 }
 
-/**
- * Encodes an ARC Clear Subscription (0x3014) packet for a specific Rx channel.
- */
 export function encodeArcClearSubscriptionPacket(
   sequenceId: number,
   rxChannelId: number
 ): Uint8Array {
-  const payload = new Uint8Array(4);
-  const view = new DataView(payload.buffer);
-  view.setUint16(0, 0x0001, false);
-  view.setUint16(2, rxChannelId & 0xffff, false);
-  return buildArcPacket(DanteArcOpcode.ClearSubscription, sequenceId, payload);
+  return encodeArcClearSubscription(sequenceId, rxChannelId);
 }
 
-/**
- * Encodes an ARC Get Device Name (0x1002) read-only probe packet.
- */
 export function encodeArcGetDeviceNamePacket(sequenceId: number): Uint8Array {
-  return buildArcPacket(DanteArcOpcode.GetDeviceName, sequenceId, new Uint8Array([0x00, 0x00]));
+  return encodeArcGetDeviceName(sequenceId);
 }
 
-/**
- * Encodes an ARC Set Device Name (0x1003) packet.
- */
 export function encodeArcSetDeviceNamePacket(sequenceId: number, newName: string): Uint8Array {
-  const nameBytes = writeUtf8(newName);
-  const payload = new Uint8Array(nameBytes.length + 3);
-  payload[0] = 0x00;
-  payload[1] = 0x00;
-  payload.set(nameBytes, 2);
-  payload[payload.length - 1] = 0x00;
-  return buildArcPacket(DanteArcOpcode.SetDeviceName, sequenceId, payload);
+  return encodeArcSetDeviceName(sequenceId, newName);
 }
 
-/**
- * Encodes an ARC Set Tx Channel Name (0x2010) packet.
- */
 export function encodeArcSetTxChannelNamePacket(
   sequenceId: number,
   channelId: number,
   newLabel: string
 ): Uint8Array {
-  const lblBytes = writeUtf8(newLabel);
-  const payload = new Uint8Array(4 + lblBytes.length + 1);
-  const view = new DataView(payload.buffer);
-  view.setUint16(0, 0x0001, false);
-  view.setUint16(2, channelId & 0xffff, false);
-  payload.set(lblBytes, 4);
-  payload[payload.length - 1] = 0x00;
-  return buildArcPacket(DanteArcOpcode.SetTxChannelName, sequenceId, payload);
+  return encodeArcSetTxChannelName(sequenceId, channelId, newLabel);
 }
+
+export function encodeArcSetRxChannelNamePacket(
+  sequenceId: number,
+  channelId: number,
+  newLabel: string
+): Uint8Array {
+  return encodeArcSetRxChannelName(sequenceId, channelId, newLabel);
+}
+
+export function encodeArcSetSampleRatePacket(
+  sequenceId: number,
+  sampleRate: number
+): Uint8Array {
+  return encodeArcSetSampleRate(sequenceId, sampleRate);
+}
+
+export {
+  encodeArcAddMulticastFlow,
+  encodeArcDeleteMulticastFlow,
+  encodeArcSetAes67Config,
+  encodeArcSetClockConfig,
+  encodeArcSetDeviceLock,
+  encodeArcSetEncoding,
+  encodeArcSetIdentify,
+  encodeArcSetLatency,
+  encodeArcSetNetworkConfig,
+  encodeArcSetSwitchMode,
+};
 
 /**
  * Decodes a binary Dante ARC packet back into structured fields.
@@ -241,6 +257,14 @@ export function decodeArcPacket(bytes: Uint8Array): DecodedArcPacket {
     const pView = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
     const chId = pView.getUint16(2, false);
     summary = `SET_TX_CHANNEL_NAME Ch#${chId} = "${readAsciiZ(payload, 4)}"`;
+  } else if (opcode === DanteArcOpcode.SetRxChannelName && payload.length > 4) {
+    const pView = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    const chId = pView.getUint16(2, false);
+    summary = `SET_RX_CHANNEL_NAME Ch#${chId} = "${readAsciiZ(payload, 4)}"`;
+  } else if (opcode === DanteArcOpcode.SetSampleRate && payload.length >= 8) {
+    const pView = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    const sr = pView.getUint32(4, false);
+    summary = `SET_SAMPLE_RATE ${sr} Hz`;
   }
 
   return {

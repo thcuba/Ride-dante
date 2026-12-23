@@ -7,6 +7,7 @@ import {
   Lock,
   Minus,
   Plus,
+  Radar,
   Search,
   SlidersHorizontal,
   Volume2,
@@ -27,6 +28,10 @@ interface RoutingMatrixProps {
   ) => void;
   onOpenDeviceView: (deviceId: string, initialSubTab?: 'receive' | 'transmit' | 'status' | 'config' | 'network' | 'aes67') => void;
   onClearAllDeviceRx: (rxDeviceId: string) => void;
+  onDiscoverLan?: () => void;
+  discoveringLan?: boolean;
+  onOpenLinuxHost?: () => void;
+  onOpenAddDevice?: () => void;
 }
 
 type MatrixFilter = 'all' | 'connected' | 'multicast' | 'issues';
@@ -37,6 +42,10 @@ export function RoutingMatrix({
   onToggleRoute,
   onOpenDeviceView,
   onClearAllDeviceRx,
+  onDiscoverLan,
+  discoveringLan = false,
+  onOpenLinuxHost,
+  onOpenAddDevice,
 }: RoutingMatrixProps) {
   const [expandedTx, setExpandedTx] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(devices.slice(0, 3).map((d) => [d.id, true]))
@@ -192,6 +201,54 @@ export function RoutingMatrix({
     return true;
   };
 
+  if (devices.length === 0) {
+    return (
+      <div className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-[#2B3340] rounded-lg px-6 py-16 flex flex-col items-center justify-center text-center">
+        <div className="w-11 h-11 rounded-lg bg-slate-100 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] flex items-center justify-center mb-4">
+          <Radar className="w-5 h-5 text-cyan-700 dark:text-cyan-400" />
+        </div>
+        <h2 className="text-[16px] font-semibold text-slate-900 dark:text-slate-100 tracking-tight">
+          Nessun dispositivo Dante rilevato
+        </h2>
+        <p className="mt-1.5 max-w-md text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
+          Avvia una scansione mDNS / ARC sulla rete locale da Linux Host, importa un preset XML oppure aggiungi manualmente un nodo audio.
+        </p>
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+          {onDiscoverLan && (
+            <button
+              type="button"
+              onClick={onDiscoverLan}
+              disabled={discoveringLan}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-[12px] font-medium bg-cyan-800 hover:bg-cyan-900 dark:bg-cyan-500 dark:text-slate-950 dark:hover:bg-cyan-400 text-white transition-colors cursor-pointer disabled:opacity-60"
+            >
+              <Radar className={`w-3.5 h-3.5 ${discoveringLan ? 'animate-spin' : ''}`} />
+              {discoveringLan ? 'Scansione LAN…' : 'Scansiona Rete Dante'}
+            </button>
+          )}
+          {onOpenLinuxHost && (
+            <button
+              type="button"
+              onClick={onOpenLinuxHost}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-[12px] font-medium bg-white dark:bg-[#0D1117] hover:bg-slate-50 dark:hover:bg-[#1C2128] text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-[#2B3340] transition-colors cursor-pointer"
+            >
+              Linux Host
+            </button>
+          )}
+          {onOpenAddDevice && (
+            <button
+              type="button"
+              onClick={onOpenAddDevice}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-[12px] font-medium bg-white dark:bg-[#0D1117] hover:bg-slate-50 dark:hover:bg-[#1C2128] text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-[#2B3340] transition-colors cursor-pointer"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              Aggiungi Nodo
+            </button>
+          )}
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col gap-3">
       {/* Contextual Matrix Controls */}
@@ -204,7 +261,7 @@ export function RoutingMatrix({
               type="text"
               value={txQuery}
               onChange={(e) => setTxQuery(e.target.value)}
-              placeholder="Filtra Trasmettitori (/)…"
+              placeholder="Filtra Trasmettitori (Tx)…"
               aria-label="Filtra Trasmettitori"
               className="pl-8 pr-3 py-1.5 w-48 text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-700/40"
             />

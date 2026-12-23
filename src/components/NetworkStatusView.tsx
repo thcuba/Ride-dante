@@ -4,19 +4,21 @@ import { calculateFlowUsage, detectSubnetMismatches } from '../utils/danteEngine
 
 interface NetworkStatusViewProps {
   devices: DanteDevice[];
-  onTogglePrimaryLink: (deviceId: string) => void;
   onOpenDeviceView: (deviceId: string, subTab?: 'network') => void;
 }
 
 export function NetworkStatusView({
   devices,
-  onTogglePrimaryLink,
   onOpenDeviceView,
 }: NetworkStatusViewProps) {
   const usage = calculateFlowUsage(devices);
   const subnetMismatches = new Set(detectSubnetMismatches(devices));
   const totalTxBandwidth = Object.values(usage).reduce((s, u) => s + u.txBandwidthMbps, 0);
   const totalRxBandwidth = Object.values(usage).reduce((s, u) => s + u.rxBandwidthMbps, 0);
+  const firstIp = devices[0]?.primaryNet.ip;
+  const primarySubnetLabel = firstIp
+    ? `${firstIp.split('.').slice(0, 3).join('.')}.0/24`
+    : 'Nessuna subnet rilevata';
 
   return (
     <div className="flex flex-col gap-4">
@@ -35,10 +37,14 @@ export function NetworkStatusView({
           </span>
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
           <span className="text-[12px] text-slate-500 dark:text-slate-400">
-            Subnet primaria prevalente: 192.168.10.0/24
+            Subnet primaria: {primarySubnetLabel}
           </span>
         </div>
-        {subnetMismatches.size > 0 ? (
+        {devices.length === 0 ? (
+          <span className="text-[12px] text-slate-500 dark:text-slate-400">
+            In attesa di nodi di rete
+          </span>
+        ) : subnetMismatches.size > 0 ? (
           <span className="inline-flex items-center gap-1.5 text-[12px] font-medium text-amber-700 dark:text-amber-400">
             <AlertTriangle className="w-4 h-4" />
             {subnetMismatches.size} conflitti di subnet rilevati
@@ -158,28 +164,24 @@ export function NetworkStatusView({
                     {dev.primaryNet.rxErrors} / {dev.primaryNet.crcErrors} / {dev.primaryNet.droppedPackets}
                   </td>
                   <td className="px-4 text-right">
-                    <div className="inline-flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onTogglePrimaryLink(dev.id)}
-                        className="px-2.5 py-1 text-[11px] font-medium border border-slate-200 dark:border-[#2B3340] rounded bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-[#1C222B] whitespace-nowrap"
-                      >
-                        {dev.primaryNet.linkUp ? 'Simula Link Down' : 'Ripristina Link'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onOpenDeviceView(dev.id, 'network')}
-                        className="text-[11px] font-medium text-cyan-800 dark:text-cyan-300 hover:underline whitespace-nowrap"
-                      >
-                        IP Config
-                      </button>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onOpenDeviceView(dev.id, 'network')}
+                      className="text-[11.5px] font-medium text-cyan-800 dark:text-cyan-300 hover:underline whitespace-nowrap"
+                    >
+                      IP Config
+                    </button>
                   </td>
                 </tr>
               );
             })}
           </tbody>
         </table>
+        {devices.length === 0 && (
+          <div className="p-10 text-center text-[13px] text-slate-500 dark:text-slate-400">
+            Nessuna interfaccia dispositivo da monitorare. Esegui una scansione mDNS / ARC da Linux Host oppure aggiungi un nodo manuale.
+          </div>
+        )}
       </div>
     </div>
   );

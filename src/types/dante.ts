@@ -9,6 +9,7 @@ export type AppTab =
   | 'clock'
   | 'device_info'
   | 'network_status'
+  | 'vsoundcard'
   | 'events'
   | 'linux_host';
 
@@ -64,7 +65,7 @@ export interface ClockConfig {
 
 export interface DeviceSecurity {
   locked: boolean;
-  pin: string; // 4-digit lock PIN for simulated/local protection
+  pin: string; // 4-digit lock PIN for local device protection
 }
 
 export interface Aes67Config {
@@ -102,6 +103,10 @@ export interface DanteDevice {
   temperatureC: number;
   // Histogram buckets (% latency margin used: <20%, 20-40%, 40-60%, 60-80%, 80-100%, >100%)
   latencyHistogram: number[];
+  // Real LAN UDP sync metadata (present when discovered/probed on a real network)
+  lastSyncAt?: string;
+  lastSyncStatus?: 'ack' | 'timeout' | 'error' | 'nack';
+  discoveredVia?: 'avahi' | 'mdns-raw' | 'udp-ip' | 'manual';
 }
 
 export type ClockRole = 'Leader' | 'Follower' | 'External' | 'Sync Error';

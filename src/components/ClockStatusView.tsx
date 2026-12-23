@@ -34,7 +34,7 @@ export function ClockStatusView({
           </span>
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
           <span className="font-mono text-[12px] tabular-nums">
-            MAC: {leaderDevice?.primaryNet.mac ?? '00:00:00:00:00:00'}
+            MAC: {leaderDevice?.primaryNet.mac && leaderDevice.primaryNet.mac !== '00:00:00:00:00:00' ? leaderDevice.primaryNet.mac : 'N/D'}
           </span>
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
           <span className="text-[12px] text-slate-500 dark:text-slate-400">
@@ -114,7 +114,9 @@ export function ClockStatusView({
                   </td>
                   <td className="px-3 font-mono text-[12px] text-slate-700 dark:text-slate-300">
                     <div>{state?.leaderDeviceName ?? '-'}</div>
-                    <div className="text-[10.5px] text-slate-400">{state?.leaderMac ?? ''}</div>
+                    <div className="text-[10.5px] text-slate-400">
+                      {state?.leaderMac && state.leaderMac !== '00:00:00:00:00:00' ? state.leaderMac : 'MAC N/D'}
+                    </div>
                   </td>
                   <td className="px-3 text-center">
                     <label className="inline-flex items-center justify-center cursor-pointer p-1">
@@ -155,6 +157,11 @@ export function ClockStatusView({
             })}
           </tbody>
         </table>
+        {devices.length === 0 && (
+          <div className="p-10 text-center text-[13px] text-slate-500 dark:text-slate-400">
+            Nessun dispositivo Dante presente. Esegui una scansione mDNS / ARC da Linux Host oppure aggiungi un nodo manuale.
+          </div>
+        )}
       </div>
     </div>
   );

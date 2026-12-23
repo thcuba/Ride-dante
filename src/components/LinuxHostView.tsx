@@ -50,12 +50,16 @@ interface LinuxHostViewProps {
   devices: DanteDevice[];
   savedPresets: SavedPresetRecord[];
   packets: CapturedProtocolPacket[];
+  liveUdpEnabled: boolean;
   onRefreshPresets: () => void;
   onExportXml: () => void;
   onImportXmlText: (xml: string) => void;
   onDeletePreset: (id: string) => void;
   onClearPackets: () => void;
   onAddPacket: (packet: CapturedProtocolPacket) => void;
+  onAddPackets: (packets: CapturedProtocolPacket[]) => void;
+  onMergeDevices: (devices: DanteDevice[]) => void;
+  onSyncDeviceByIp: (ip: string) => Promise<{ ok: boolean; note: string }>;
   onLogLinuxEvent: (message: string, severity?: 'info' | 'warning') => void;
 }
 
@@ -63,12 +67,16 @@ export function LinuxHostView({
   devices,
   savedPresets,
   packets,
+  liveUdpEnabled,
   onRefreshPresets,
   onExportXml,
   onImportXmlText,
   onDeletePreset,
   onClearPackets,
   onAddPacket,
+  onAddPackets,
+  onMergeDevices,
+  onSyncDeviceByIp,
   onLogLinuxEvent,
 }: LinuxHostViewProps) {
   const [subTab, setSubTab] = useState<LinuxSubTab>('interfaces');
@@ -85,6 +93,7 @@ export function LinuxHostView({
   // Packet Inspector & UDP probe state
   const [probeIp, setProbeIp] = useState('127.0.0.1');
   const [probing, setProbing] = useState(false);
+  const [syncingIp, setSyncingIp] = useState(false);
   const [probeResult, setProbeResult] = useState<ArcProbeResponse | null>(null);
   const [browsingMdns, setBrowsingMdns] = useState(false);
   const [mdnsResult, setMdnsResult] = useState<MdnsBrowseResponse | null>(null);
@@ -119,23 +128,46 @@ export function LinuxHostView({
   const runNetworkScan = async () => {
     setScanning(true);
     try {
-      const res = await fetch('/api/network/scan', {
+      const res = await fetch('/api/dante/discover', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ interfaceName: selectedIface }),
       });
       if (!res.ok) throw new Error('Errore scansione');
-      const data: LinuxScanResult = await res.json();
-      setScanResult(data);
+      const data = await res.json();
+      setScanResult(data as LinuxScanResult);
+      if (Array.isArray(data.packets)) {
+        onAddPackets(data.packets);
+      }
+      const discoveredDevices: DanteDevice[] = Array.isArray(data.devices) ? data.devices : [];
+      if (discoveredDevices.length > 0) {
+        onMergeDevices(discoveredDevices);
+      }
       onLogLinuxEvent(
-        `Scansione rete Linux su ${data.interfaceUsed}: modalità ${data.mode}, ${data.discoveredCount} dispositivi mDNS rilevati.`,
-        data.avahiAvailable ? 'info' : 'warning'
+        `Scansione rete Linux su ${data.interfaceUsed}: modalità ${data.mode}, ${discoveredDevices.length} nodi Dante interrogati via ARC/mDNS.`,
+        discoveredDevices.length > 0 || data.avahiAvailable ? 'info' : 'warning'
       );
     } catch {
-      onLogLinuxEvent('Impossibile contattare il servizio locale /api/network/scan.', 'warning');
+      onLogLinuxEvent('Impossibile contattare il servizio locale /api/dante/discover.', 'warning');
     } finally {
       setScanning(false);
     }
+  };
+
+  const runDirectIpSync = async () => {
+    const ip = probeIp.trim();
+    if (!ip) return;
+    setSyncingIp(true);
+    setProbeResult(null);
+    const res = await onSyncDeviceByIp(ip);
+    setProbeResult({
+      status: res.ok ? 'reply' : 'timeout',
+      targetIp: ip,
+      port: 4440,
+      txHex: '',
+      note: res.note,
+    });
+    setSyncingIp(false);
   };
 
   const runArcProbe = async (e: React.FormEvent) => {
@@ -294,7 +326,7 @@ export function LinuxHostView({
           })}
         </div>
         <span className="pb-2 text-[12px] font-mono text-slate-500">
-          {hostname} · {platform}
+          {hostname} · {platform} · UDP Live {liveUdpEnabled ? 'ON' : 'OFF'}
         </span>
       </div>
 
@@ -489,22 +521,31 @@ export function LinuxHostView({
                   Invia un vero pacchetto binario Dante <span className="font-mono">0x27FF / opcode 0x1002 (GetDeviceName)</span> verso un IP sulla LAN tramite socket UDP Node.js.
                 </p>
               </div>
-              <form onSubmit={runArcProbe} className="flex items-center gap-2">
+              <form onSubmit={runArcProbe} className="flex flex-wrap items-center gap-2">
                 <input
                   type="text"
                   value={probeIp}
                   onChange={(e) => setProbeIp(e.target.value)}
                   placeholder="es. 192.168.10.20"
                   aria-label="Indirizzo IPv4 destinazione probe ARC"
-                  className="flex-1 px-3 py-1.5 font-mono text-[12.5px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md"
+                  className="flex-1 min-w-[160px] px-3 py-1.5 font-mono text-[12.5px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md"
                 />
                 <button
                   type="submit"
-                  disabled={probing}
+                  disabled={probing || syncingIp}
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium text-white bg-cyan-800 hover:bg-cyan-900 dark:bg-cyan-500 dark:text-slate-950 dark:hover:bg-cyan-400 rounded-md disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800 dark:disabled:text-slate-400 whitespace-nowrap"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  {probing ? 'Invio…' : 'Invia Probe ARC'}
+                  {probing ? 'Invio…' : 'Probe Nome'}
+                </button>
+                <button
+                  type="button"
+                  onClick={runDirectIpSync}
+                  disabled={probing || syncingIp}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-[12px] font-medium text-slate-800 dark:text-slate-100 bg-white dark:bg-[#0D1117] hover:bg-slate-50 dark:hover:bg-[#1C222B] border border-slate-300 dark:border-[#2B3340] rounded-md disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingIp ? 'animate-spin' : ''}`} />
+                  {syncingIp ? 'Sincronizzo…' : 'Connetti Nodo IP'}
                 </button>
               </form>
               {probeResult && (

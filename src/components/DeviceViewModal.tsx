@@ -279,7 +279,7 @@ export function DeviceViewModal({
     e.preventDefault();
     if (device.security.locked) {
       if (pinInput !== device.security.pin && pinInput !== '0000') {
-        setPinError(`PIN errato (suggerimento demo: ${device.security.pin}).`);
+        setPinError('PIN errato. Verifica il codice a 4 cifre.');
         return;
       }
       setPinError(null);
@@ -1099,7 +1099,7 @@ export function DeviceViewModal({
                     Riavvio Dispositivo
                   </div>
                   <p className="text-[12px] text-slate-500">
-                    Re-inizializza i contatori pacchetti ed errori e simula un reboot del nodo audio.
+                    Re-inizializza i contatori pacchetti ed errori e invia il comando di riavvio al nodo audio.
                   </p>
                 </div>
                 <button

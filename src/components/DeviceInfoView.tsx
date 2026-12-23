@@ -1,10 +1,11 @@
 import { useMemo, useState } from 'react';
-import { Lightbulb, Lock, Plus, Search, Unlock } from 'lucide-react';
+import { Lightbulb, Lock, Plus, RefreshCw, Search, Unlock } from 'lucide-react';
 import type { DanteDevice } from '../types/dante';
 
 interface DeviceInfoViewProps {
   devices: DanteDevice[];
   onToggleIdentify: (deviceId: string) => void;
+  onSyncDevice?: (ip: string) => Promise<{ ok: boolean; note: string }>;
   onOpenDeviceView: (
     deviceId: string,
     subTab?: 'receive' | 'transmit' | 'status' | 'config' | 'network' | 'aes67'
@@ -15,10 +16,12 @@ interface DeviceInfoViewProps {
 export function DeviceInfoView({
   devices,
   onToggleIdentify,
+  onSyncDevice,
   onOpenDeviceView,
   onOpenAddDevice,
 }: DeviceInfoViewProps) {
   const [query, setQuery] = useState('');
+  const [syncingId, setSyncingId] = useState<string | null>(null);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -87,6 +90,20 @@ export function DeviceInfoView({
                   </button>
                   <div className="text-[11px] font-mono text-slate-400">
                     {dev.txChannels.length} Tx · {dev.rxChannels.length} Rx · {dev.switchMode}
+                    {dev.lastSyncStatus && (
+                      <span
+                        className={
+                          dev.lastSyncStatus === 'ack'
+                            ? ' text-emerald-700 dark:text-emerald-400'
+                            : dev.lastSyncStatus === 'nack'
+                              ? ' text-red-700 dark:text-red-400'
+                              : ' text-amber-700 dark:text-amber-400'
+                        }
+                      >
+                        {' · UDP '}
+                        {dev.lastSyncStatus.toUpperCase()}
+                      </span>
+                    )}
                   </div>
                 </td>
                 <td className="px-3 text-slate-700 dark:text-slate-300">
@@ -99,7 +116,7 @@ export function DeviceInfoView({
                     <span className="text-slate-400">({dev.primaryNet.mode})</span>
                   </div>
                   <div className="text-slate-500">
-                    S: {dev.switchMode === 'Redundant' ? dev.secondaryNet.ip : 'Disabilitata'}
+                    S: {dev.switchMode === 'Redundant' ? (dev.secondaryNet.ip || 'N/D') : 'Disabilitata'}
                   </div>
                 </td>
                 <td className="px-3 font-mono text-[11.5px] text-slate-600 dark:text-slate-400">
@@ -139,6 +156,25 @@ export function DeviceInfoView({
                 </td>
                 <td className="px-4 text-right">
                   <div className="inline-flex items-center gap-2">
+                    {onSyncDevice && (
+                      <button
+                        type="button"
+                        disabled={syncingId === dev.id}
+                        onClick={async () => {
+                          setSyncingId(dev.id);
+                          try {
+                            await onSyncDevice(dev.primaryNet.ip);
+                          } finally {
+                            setSyncingId(null);
+                          }
+                        }}
+                        title="Leggi nome, canali e sottoscrizioni reali via UDP 4440"
+                        className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-medium rounded border bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-[#2B3340] hover:bg-slate-50 dark:hover:bg-[#1C222B] disabled:opacity-50 whitespace-nowrap"
+                      >
+                        <RefreshCw className={`w-3 h-3 ${syncingId === dev.id ? 'animate-spin' : ''}`} />
+                        Sync
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => onToggleIdentify(dev.id)}
@@ -167,8 +203,10 @@ export function DeviceInfoView({
           </tbody>
         </table>
         {filtered.length === 0 && (
-          <div className="p-8 text-center text-[13px] text-slate-500 dark:text-slate-400">
-            Nessun dispositivo trovato per “{query}”.
+          <div className="p-10 text-center text-[13px] text-slate-500 dark:text-slate-400">
+            {devices.length === 0
+              ? 'Nessun dispositivo Dante presente sulla rete. Avvia una scansione mDNS / ARC in Linux Host oppure aggiungi un nodo.'
+              : `Nessun dispositivo trovato per “${query}”.`}
           </div>
         )}
       </div>

@@ -11,6 +11,7 @@ const NAV_ITEMS: { id: AppTab; label: string }[] = [
   { id: 'clock', label: 'Clock Status' },
   { id: 'device_info', label: 'Device Info' },
   { id: 'network_status', label: 'Network Status' },
+  { id: 'vsoundcard', label: 'Virtual Soundcard' },
   { id: 'events', label: 'Events' },
   { id: 'linux_host', label: 'Linux Host' },
 ];

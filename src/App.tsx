@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Moon, Plus, RotateCcw, Sun, X } from 'lucide-react';
+import { Moon, Plus, Sun, X } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { RoutingMatrix } from './components/RoutingMatrix';
 import { ClockStatusView } from './components/ClockStatusView';
@@ -7,9 +7,9 @@ import { DeviceInfoView } from './components/DeviceInfoView';
 import { NetworkStatusView } from './components/NetworkStatusView';
 import { EventsView } from './components/EventsView';
 import { LinuxHostView } from './components/LinuxHostView';
+import { VirtualSoundcardView } from './components/VirtualSoundcardView';
 import { DeviceViewModal, type DeviceViewSubTab } from './components/DeviceViewModal';
 import { AddDeviceModal } from './components/AddDeviceModal';
-import { INITIAL_DEVICES, INITIAL_EVENTS } from './data/seedNetwork';
 import type { AppTab, DanteDevice, DanteEvent, SavedPresetRecord } from './types/dante';
 import {
   computeClockStates,
@@ -19,37 +19,68 @@ import {
 } from './utils/danteEngine';
 import {
   createArcLogEntry,
+  encodeArcAddMulticastFlow,
   encodeArcClearSubscriptionPacket,
-  encodeArcGetDeviceNamePacket,
+  encodeArcDeleteMulticastFlow,
+  encodeArcSetAes67Config,
+  encodeArcSetClockConfig,
+  encodeArcSetDeviceLock,
   encodeArcSetDeviceNamePacket,
+  encodeArcSetEncoding,
+  encodeArcSetIdentify,
+  encodeArcSetLatency,
+  encodeArcSetNetworkConfig,
+  encodeArcSetRxChannelNamePacket,
+  encodeArcSetSampleRatePacket,
+  encodeArcSetSwitchMode,
   encodeArcSetTxChannelNamePacket,
   encodeArcSubscriptionPacket,
+  formatHexDump,
   type CapturedProtocolPacket,
 } from './utils/danteProtocol';
 
-const STORAGE_DEVICES_KEY = 'dante_linux_devices_v1';
-const STORAGE_EVENTS_KEY = 'dante_linux_events_v1';
+const STORAGE_DEVICES_KEY = 'dante_linux_devices_v2';
+const STORAGE_EVENTS_KEY = 'dante_linux_events_v2';
 const STORAGE_THEME_KEY = 'dante_linux_theme_v1';
+const STORAGE_LIVE_UDP_KEY = 'dante_linux_live_udp_v1';
+
+type ArcCommandPayload =
+  | { type: 'add_subscription'; rxChannelId: number; txChannelLabel: string; txDeviceName: string }
+  | { type: 'clear_subscription'; rxChannelId: number }
+  | { type: 'set_device_name'; newName: string }
+  | { type: 'set_tx_channel_name'; channelId: number; newLabel: string }
+  | { type: 'set_rx_channel_name'; channelId: number; newLabel: string }
+  | { type: 'set_sample_rate'; sampleRate: number }
+  | { type: 'set_encoding'; encoding: DanteDevice['encoding'] }
+  | { type: 'set_latency'; latencyMs: DanteDevice['latencyMs'] }
+  | { type: 'set_clock_config'; preferredLeader: boolean; syncToExternal: boolean; domain: number; priority1: number }
+  | { type: 'set_aes67'; enabled: boolean; prefix: string }
+  | { type: 'add_multicast_flow'; address: string; port: number; channelIds: number[]; isAes67: boolean }
+  | { type: 'delete_multicast_flow'; address: string }
+  | { type: 'set_network_config'; iface: 'primary' | 'secondary'; mode: 'DHCP' | 'Static'; ip: string; subnetMask: string; gateway: string }
+  | { type: 'set_switch_mode'; mode: 'Switched' | 'Redundant' }
+  | { type: 'set_identify'; enabled: boolean }
+  | { type: 'set_device_lock'; locked: boolean; pin: string };
 
 function loadStoredDevices(): DanteDevice[] {
   try {
     const raw = localStorage.getItem(STORAGE_DEVICES_KEY);
-    if (!raw) return INITIAL_DEVICES;
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) && parsed.length > 0 ? parsed : INITIAL_DEVICES;
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
-    return INITIAL_DEVICES;
+    return [];
   }
 }
 
 function loadStoredEvents(): DanteEvent[] {
   try {
     const raw = localStorage.getItem(STORAGE_EVENTS_KEY);
-    if (!raw) return INITIAL_EVENTS;
+    if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : INITIAL_EVENTS;
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
-    return INITIAL_EVENTS;
+    return [];
   }
 }
 
@@ -74,15 +105,17 @@ export default function App() {
   const [presetNameDraft, setPresetNameDraft] = useState('');
   const [presetSaveError, setPresetSaveError] = useState<string | null>(null);
   const [savedPresets, setSavedPresets] = useState<SavedPresetRecord[]>([]);
-  const [packets, setPackets] = useState<CapturedProtocolPacket[]>(() => [
-    createArcLogEntry(encodeArcGetDeviceNamePacket(1), '192.168.10.11:4440', 'TX'),
-    createArcLogEntry(
-      encodeArcSubscriptionPacket(2, 1, 'Kick-In', 'Stagebox-Rio3224'),
-      '192.168.10.11:4440',
-      'TX'
-    ),
-  ]);
-  const seqRef = useRef(3);
+  const [packets, setPackets] = useState<CapturedProtocolPacket[]>([]);
+  const [liveUdpEnabled, setLiveUdpEnabled] = useState<boolean>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_LIVE_UDP_KEY);
+      return raw === null ? true : raw === 'true';
+    } catch {
+      return true;
+    }
+  });
+  const [discoveringLan, setDiscoveringLan] = useState(false);
+  const seqRef = useRef(1);
   const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'warn' } | null>(null);
 
   const nextSeq = useCallback(() => {
@@ -94,6 +127,103 @@ export default function App() {
   const addPacket = useCallback((pkt: CapturedProtocolPacket) => {
     setPackets((prev) => [pkt, ...prev].slice(0, 120));
   }, []);
+
+  const addPackets = useCallback((list: CapturedProtocolPacket[]) => {
+    if (list.length === 0) return;
+    setPackets((prev) => [...list.slice().reverse(), ...prev].slice(0, 120));
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_LIVE_UDP_KEY, String(liveUdpEnabled));
+    } catch {
+      // ignore storage errors
+    }
+  }, [liveUdpEnabled]);
+
+  // Real ConMon UDP 8700 telemetry polling for live devices (no pile-ups via in-flight ref)
+  const devicesRef = useRef<DanteDevice[]>(devices);
+  devicesRef.current = devices;
+  const telemetryInFlightRef = useRef(false);
+
+  useEffect(() => {
+    if (!liveUdpEnabled || devices.length === 0) return;
+
+    const pollAll = async () => {
+      if (telemetryInFlightRef.current) return;
+      const snapshot = devicesRef.current;
+      if (snapshot.length === 0) return;
+      telemetryInFlightRef.current = true;
+      try {
+        for (const dev of snapshot.slice(0, 8)) {
+          if (!dev.primaryNet.ip) continue;
+          const res = await fetch('/api/dante/telemetry', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ ip: dev.primaryNet.ip, port: 8700, timeoutMs: 350 }),
+          });
+          if (!res.ok) continue;
+          const data = await res.json();
+          if (data.status === 'ok' && data.telemetry) {
+            const t = data.telemetry;
+            setDevices((prev) =>
+              prev.map((d) =>
+                d.id !== dev.id
+                  ? d
+                  : {
+                      ...d,
+                      temperatureC: t.temperatureC,
+                      uptimeHours: t.uptimeHours,
+                      latencyHistogram: t.latencyHistogram,
+                      clock: {
+                        ...d.clock,
+                        offsetUs: t.offsetUs,
+                        jitterUs: t.jitterUs,
+                        frequencyOffsetPpm: t.frequencyOffsetPpm,
+                      },
+                      primaryNet: {
+                        ...d.primaryNet,
+                        linkUp: t.primaryLinkUp,
+                        linkSpeedMbps: t.primarySpeedMbps,
+                        duplex: t.primaryLinkUp ? 'Full' : 'None',
+                        rxErrors: t.rxErrors,
+                        txErrors: t.txErrors,
+                        crcErrors: t.crcErrors,
+                        droppedPackets: t.droppedPackets,
+                      },
+                      secondaryNet: {
+                        ...d.secondaryNet,
+                        linkUp: t.secondaryLinkUp,
+                        linkSpeedMbps: t.secondarySpeedMbps,
+                        duplex: t.secondaryLinkUp ? 'Full' : 'None',
+                      },
+                      txChannels: d.txChannels.map((ch, idx) =>
+                        typeof t.txLevelsDb?.[idx] === 'number'
+                          ? { ...ch, signalDb: t.txLevelsDb[idx] }
+                          : ch
+                      ),
+                      rxChannels: d.rxChannels.map((ch, idx) =>
+                        typeof t.rxLevelsDb?.[idx] === 'number'
+                          ? { ...ch, signalDb: t.rxLevelsDb[idx] }
+                          : ch
+                      ),
+                    }
+              )
+            );
+          }
+        }
+      } catch {
+        // backend unavailable in static preview
+      } finally {
+        telemetryInFlightRef.current = false;
+      }
+    };
+
+    const interval = setInterval(() => {
+      void pollAll();
+    }, 4500);
+    return () => clearInterval(interval);
+  }, [liveUdpEnabled, devices.length]);
 
   const showToast = useCallback((message: string, tone: 'ok' | 'warn' = 'ok') => {
     setToast({ message, tone });
@@ -163,6 +293,189 @@ export default function App() {
       setEvents((prev) => [evt, ...prev].slice(0, 200));
     },
     []
+  );
+
+  const mergeDiscoveredDevices = useCallback((incoming: DanteDevice[]) => {
+    if (incoming.length === 0) return;
+    setDevices((prev) => {
+      const next = [...prev];
+      for (const dev of incoming) {
+        const idx = next.findIndex(
+          (existing) =>
+            existing.primaryNet.ip === dev.primaryNet.ip || existing.id === dev.id
+        );
+        if (idx >= 0) {
+          next[idx] = {
+            ...next[idx],
+            ...dev,
+            id: next[idx].id,
+            security: next[idx].security,
+            aes67: { ...next[idx].aes67, ...dev.aes67 },
+          };
+        } else {
+          next.push(dev);
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const dispatchArcCommand = useCallback(
+    async (
+      device: DanteDevice,
+      command: ArcCommandPayload,
+      sequenceId: number,
+      localFrame: Uint8Array
+    ) => {
+      const target = `${device.primaryNet.ip}:4440`;
+      if (!liveUdpEnabled) {
+        addPacket(createArcLogEntry(localFrame, target, 'TX'));
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/dante/arc-send', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetIp: device.primaryNet.ip,
+            port: 4440,
+            sequenceId,
+            timeoutMs: 800,
+            command,
+          }),
+        });
+        const data = await res.json();
+        const nowIso = new Date().toISOString();
+
+        if (!res.ok) {
+          addPacket(createArcLogEntry(localFrame, target, 'TX'));
+          addEvent(device.name, 'Network', data.error || `Comando UDP rifiutato per ${target}.`, 'warning');
+          setDevices((prev) =>
+            prev.map((d) =>
+              d.id === device.id ? { ...d, lastSyncAt: nowIso, lastSyncStatus: 'error' } : d
+            )
+          );
+          return;
+        }
+
+        addPacket({
+          id: `pkt-${Date.now()}-tx-${Math.random().toString(36).slice(2, 5)}`,
+          timestamp: nowIso,
+          direction: 'TX',
+          protocol: 'ARC',
+          port: 4440,
+          target,
+          opcodeName: data.opcodeName || command.type.toUpperCase(),
+          length: localFrame.length,
+          summary: `${data.summary || command.type} [${String(data.status).toUpperCase()}]`,
+          hexDump: data.txHex || formatHexDump(localFrame),
+        });
+
+        if (data.rxHex) {
+          addPacket({
+            id: `pkt-${Date.now()}-rx-${Math.random().toString(36).slice(2, 5)}`,
+            timestamp: nowIso,
+            direction: 'RX',
+            protocol: 'ARC',
+            port: 4440,
+            target,
+            opcodeName: `${data.opcodeName || 'ARC'}_REPLY`,
+            length: String(data.rxHex).split('\n').length * 16,
+            summary: data.note,
+            hexDump: data.rxHex,
+          });
+        }
+
+        const statusVal: 'ack' | 'nack' | 'timeout' | 'error' =
+          data.status === 'ack' || data.status === 'nack' || data.status === 'timeout'
+            ? data.status
+            : 'error';
+        setDevices((prev) =>
+          prev.map((d) =>
+            d.id === device.id ? { ...d, lastSyncAt: nowIso, lastSyncStatus: statusVal } : d
+          )
+        );
+        if (statusVal !== 'ack') {
+          addEvent(device.name, 'Network', data.note, statusVal === 'nack' ? 'error' : 'warning');
+        } else {
+          addEvent(device.name, 'Network', data.note, 'info');
+        }
+      } catch {
+        addPacket(createArcLogEntry(localFrame, target, 'TX'));
+        addEvent(
+          device.name,
+          'Network',
+          `Backend UDP locale non raggiungibile per inviare ${command.type} verso ${target}.`,
+          'warning'
+        );
+      }
+    },
+    [addEvent, addPacket, liveUdpEnabled]
+  );
+
+  const handleDiscoverLan = useCallback(async () => {
+    setDiscoveringLan(true);
+    try {
+      const res = await fetch('/api/dante/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      });
+      const data = await res.json();
+      if (Array.isArray(data.packets)) addPackets(data.packets);
+      const found: DanteDevice[] = Array.isArray(data.devices) ? data.devices : [];
+      if (found.length > 0) {
+        mergeDiscoveredDevices(found);
+        addEvent('Dante Control', 'Linux', `Scansione LAN completata: ${found.length} nodi Dante sincronizzati via ARC/mDNS.`);
+        showToast(`Trovati e sincronizzati ${found.length} nodi Dante.`);
+      } else {
+        const msg =
+          Array.isArray(data.notes) && data.notes.length > 0
+            ? data.notes[data.notes.length - 1]
+            : 'Nessun nodo Dante rilevato sulla LAN locale.';
+        addEvent('Dante Control', 'Linux', msg, 'warning');
+        showToast('Nessun nodo Dante rilevato sulla LAN.', 'warn');
+      }
+    } catch {
+      addEvent('Dante Control', 'Linux', 'Impossibile contattare il backend locale /api/dante/discover.', 'warning');
+      showToast('Errore connessione al servizio di scansione locale.', 'warn');
+    } finally {
+      setDiscoveringLan(false);
+    }
+  }, [addEvent, addPackets, mergeDiscoveredDevices, showToast]);
+
+  const handleSyncSingleDevice = useCallback(
+    async (
+      ip: string,
+      port = 4440,
+      conmonPort = 8700
+    ): Promise<{ ok: boolean; note: string }> => {
+      try {
+        const res = await fetch('/api/dante/sync-device', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ip: ip.trim(), port, conmonPort }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          return { ok: false, note: data.error || 'Richiesta sync non valida.' };
+        }
+        if (Array.isArray(data.packets)) addPackets(data.packets);
+        if (data.ok && data.device) {
+          mergeDiscoveredDevices([data.device as DanteDevice]);
+          addEvent(data.device.name || ip, 'Device', data.note);
+          showToast(data.note);
+          return { ok: true, note: data.note };
+        }
+        addEvent(ip, 'Network', data.note || `Nessuna risposta da ${ip}:4440.`, 'warning');
+        showToast(data.note || `Timeout da ${ip}:4440`, 'warn');
+        return { ok: false, note: data.note || 'Nessuna risposta ARC.' };
+      } catch {
+        return { ok: false, note: 'Backend locale /api/dante/sync-device non raggiungibile.' };
+      }
+    },
+    [addEvent, addPackets, mergeDiscoveredDevices, showToast]
   );
 
   const clockStates = useMemo(() => computeClockStates(devices), [devices]);
@@ -356,14 +669,27 @@ export default function App() {
       })
     );
 
-    // Log real binary Dante ARC packet(s) for each channel changed
+    // Send real binary Dante ARC packet(s) via UDP backend (or log offline when UDP Live is OFF)
     for (let offset = 0; offset < span; offset++) {
       const tCh = txDevice.txChannels[txIdx + offset];
       const rCh = rxDevice.rxChannels[rxIdx + offset];
+      const seq = nextSeq();
       const frame = alreadyConnected
-        ? encodeArcClearSubscriptionPacket(nextSeq(), rCh.id)
-        : encodeArcSubscriptionPacket(nextSeq(), rCh.id, tCh.label, txDevice.name);
-      addPacket(createArcLogEntry(frame, `${rxDevice.primaryNet.ip}:4440`, 'TX'));
+        ? encodeArcClearSubscriptionPacket(seq, rCh.id)
+        : encodeArcSubscriptionPacket(seq, rCh.id, tCh.label, txDevice.name);
+      void dispatchArcCommand(
+        rxDevice,
+        alreadyConnected
+          ? { type: 'clear_subscription', rxChannelId: rCh.id }
+          : {
+              type: 'add_subscription',
+              rxChannelId: rCh.id,
+              txChannelLabel: tCh.label,
+              txDeviceName: txDevice.name,
+            },
+        seq,
+        frame
+      );
     }
 
     const actionText = alreadyConnected ? 'Rimossa connessione' : 'Connesso';
@@ -380,13 +706,13 @@ export default function App() {
     if (!rxDev || rxDev.security.locked) return;
     const count = rxDev.subscriptions.length;
     if (count === 0) return;
-    for (const s of rxDev.subscriptions.slice(0, 8)) {
-      addPacket(
-        createArcLogEntry(
-          encodeArcClearSubscriptionPacket(nextSeq(), s.rxChannelId),
-          `${rxDev.primaryNet.ip}:4440`,
-          'TX'
-        )
+    for (const s of rxDev.subscriptions) {
+      const seq = nextSeq();
+      void dispatchArcCommand(
+        rxDev,
+        { type: 'clear_subscription', rxChannelId: s.rxChannelId },
+        seq,
+        encodeArcClearSubscriptionPacket(seq, s.rxChannelId)
       );
     }
     setDevices((prev) =>
@@ -414,6 +740,19 @@ export default function App() {
           : d
       )
     );
+    const seq = nextSeq();
+    void dispatchArcCommand(
+      dev,
+      {
+        type: 'set_clock_config',
+        preferredLeader: nextVal,
+        syncToExternal: dev.clock.syncToExternal,
+        domain: dev.clock.domain,
+        priority1: dev.clock.priority1,
+      },
+      seq,
+      encodeArcSetClockConfig(seq, nextVal, dev.clock.syncToExternal, dev.clock.domain, dev.clock.priority1)
+    );
     addEvent(
       dev.name,
       'Clock',
@@ -439,6 +778,19 @@ export default function App() {
           : d
       )
     );
+    const seq = nextSeq();
+    void dispatchArcCommand(
+      dev,
+      {
+        type: 'set_clock_config',
+        preferredLeader: dev.clock.preferredLeader,
+        syncToExternal: nextVal,
+        domain: dev.clock.domain,
+        priority1: dev.clock.priority1,
+      },
+      seq,
+      encodeArcSetClockConfig(seq, dev.clock.preferredLeader, nextVal, dev.clock.domain, dev.clock.priority1)
+    );
     addEvent(
       dev.name,
       'Clock',
@@ -449,42 +801,21 @@ export default function App() {
   const handleToggleIdentify = (deviceId: string) => {
     const dev = devices.find((d) => d.id === deviceId);
     if (!dev) return;
+    const nextEnabled = !dev.identifying;
     setDevices((prev) =>
-      prev.map((d) => (d.id === deviceId ? { ...d, identifying: !d.identifying } : d))
+      prev.map((d) => (d.id === deviceId ? { ...d, identifying: nextEnabled } : d))
+    );
+    const seq = nextSeq();
+    void dispatchArcCommand(
+      dev,
+      { type: 'set_identify', enabled: nextEnabled },
+      seq,
+      encodeArcSetIdentify(seq, nextEnabled)
     );
     addEvent(
       dev.name,
       'Device',
-      `Identify LED ${dev.identifying ? 'fermato' : 'avviato'} su ${dev.name}.`
-    );
-  };
-
-  const handleTogglePrimaryLink = (deviceId: string) => {
-    const dev = devices.find((d) => d.id === deviceId);
-    if (!dev) return;
-    const nextUp = !dev.primaryNet.linkUp;
-    setDevices((prev) =>
-      prev.map((d) =>
-        d.id === deviceId
-          ? {
-              ...d,
-              primaryNet: {
-                ...d.primaryNet,
-                linkUp: nextUp,
-                linkSpeedMbps: nextUp ? 1000 : 0,
-                duplex: nextUp ? 'Full' : 'None',
-              },
-            }
-          : d
-      )
-    );
-    addEvent(
-      dev.name,
-      'Network',
-      nextUp
-        ? `Collegamento primario ripristinato su ${dev.name} (1 Gbps Full Duplex).`
-        : `Collegamento primario interrotto su ${dev.name} (Sync Error / failover ridondante).`,
-      nextUp ? 'info' : 'error'
+      `Identify LED ${nextEnabled ? 'avviato' : 'fermato'} su ${dev.name}.`
     );
   };
 
@@ -495,7 +826,183 @@ export default function App() {
     category: DanteEvent['category'] = 'Device'
   ) => {
     const dev = devices.find((d) => d.id === deviceId);
+    const updated = dev ? updater(dev) : undefined;
     setDevices((prev) => prev.map((d) => (d.id === deviceId ? updater(d) : d)));
+
+    if (dev && updated) {
+      if (updated.sampleRate !== dev.sampleRate) {
+        const seq = nextSeq();
+        void dispatchArcCommand(
+          dev,
+          { type: 'set_sample_rate', sampleRate: updated.sampleRate },
+          seq,
+          encodeArcSetSampleRatePacket(seq, updated.sampleRate)
+        );
+      }
+      if (updated.encoding !== dev.encoding) {
+        const seq = nextSeq();
+        void dispatchArcCommand(
+          dev,
+          { type: 'set_encoding', encoding: updated.encoding },
+          seq,
+          encodeArcSetEncoding(seq, updated.encoding)
+        );
+      }
+      if (updated.latencyMs !== dev.latencyMs) {
+        const seq = nextSeq();
+        void dispatchArcCommand(
+          dev,
+          { type: 'set_latency', latencyMs: updated.latencyMs },
+          seq,
+          encodeArcSetLatency(seq, updated.latencyMs)
+        );
+      }
+      if (
+        updated.clock.preferredLeader !== dev.clock.preferredLeader ||
+        updated.clock.syncToExternal !== dev.clock.syncToExternal ||
+        updated.clock.domain !== dev.clock.domain ||
+        updated.clock.priority1 !== dev.clock.priority1
+      ) {
+        const seq = nextSeq();
+        void dispatchArcCommand(
+          dev,
+          {
+            type: 'set_clock_config',
+            preferredLeader: updated.clock.preferredLeader,
+            syncToExternal: updated.clock.syncToExternal,
+            domain: updated.clock.domain,
+            priority1: updated.clock.priority1,
+          },
+          seq,
+          encodeArcSetClockConfig(
+            seq,
+            updated.clock.preferredLeader,
+            updated.clock.syncToExternal,
+            updated.clock.domain,
+            updated.clock.priority1
+          )
+        );
+      }
+      if (
+        updated.aes67.enabled !== dev.aes67.enabled ||
+        updated.aes67.prefix !== dev.aes67.prefix
+      ) {
+        const seq = nextSeq();
+        void dispatchArcCommand(
+          dev,
+          { type: 'set_aes67', enabled: updated.aes67.enabled, prefix: updated.aes67.prefix },
+          seq,
+          encodeArcSetAes67Config(seq, updated.aes67.enabled, updated.aes67.prefix)
+        );
+      }
+      if (updated.switchMode !== dev.switchMode) {
+        const seq = nextSeq();
+        void dispatchArcCommand(
+          dev,
+          { type: 'set_switch_mode', mode: updated.switchMode },
+          seq,
+          encodeArcSetSwitchMode(seq, updated.switchMode)
+        );
+      }
+      if (
+        updated.primaryNet.mode !== dev.primaryNet.mode ||
+        updated.primaryNet.ip !== dev.primaryNet.ip ||
+        updated.primaryNet.subnetMask !== dev.primaryNet.subnetMask ||
+        updated.primaryNet.gateway !== dev.primaryNet.gateway
+      ) {
+        const seq = nextSeq();
+        void dispatchArcCommand(
+          dev,
+          {
+            type: 'set_network_config',
+            iface: 'primary',
+            mode: updated.primaryNet.mode,
+            ip: updated.primaryNet.ip,
+            subnetMask: updated.primaryNet.subnetMask,
+            gateway: updated.primaryNet.gateway,
+          },
+          seq,
+          encodeArcSetNetworkConfig(
+            seq,
+            'primary',
+            updated.primaryNet.mode === 'DHCP',
+            updated.primaryNet.ip,
+            updated.primaryNet.subnetMask,
+            updated.primaryNet.gateway
+          )
+        );
+      }
+      if (
+        updated.secondaryNet.mode !== dev.secondaryNet.mode ||
+        updated.secondaryNet.ip !== dev.secondaryNet.ip ||
+        updated.secondaryNet.subnetMask !== dev.secondaryNet.subnetMask ||
+        updated.secondaryNet.gateway !== dev.secondaryNet.gateway
+      ) {
+        const seq = nextSeq();
+        void dispatchArcCommand(
+          dev,
+          {
+            type: 'set_network_config',
+            iface: 'secondary',
+            mode: updated.secondaryNet.mode,
+            ip: updated.secondaryNet.ip,
+            subnetMask: updated.secondaryNet.subnetMask,
+            gateway: updated.secondaryNet.gateway,
+          },
+          seq,
+          encodeArcSetNetworkConfig(
+            seq,
+            'secondary',
+            updated.secondaryNet.mode === 'DHCP',
+            updated.secondaryNet.ip,
+            updated.secondaryNet.subnetMask,
+            updated.secondaryNet.gateway
+          )
+        );
+      }
+      if (
+        updated.security.locked !== dev.security.locked ||
+        updated.security.pin !== dev.security.pin
+      ) {
+        const seq = nextSeq();
+        void dispatchArcCommand(
+          dev,
+          { type: 'set_device_lock', locked: updated.security.locked, pin: updated.security.pin },
+          seq,
+          encodeArcSetDeviceLock(seq, updated.security.locked, updated.security.pin)
+        );
+      }
+      // Diff multicast flows added / removed
+      for (const added of updated.multicastFlows) {
+        if (!dev.multicastFlows.some((f) => f.id === added.id)) {
+          const seq = nextSeq();
+          void dispatchArcCommand(
+            dev,
+            {
+              type: 'add_multicast_flow',
+              address: added.address,
+              port: added.port,
+              channelIds: added.channelIds,
+              isAes67: Boolean(added.isAes67),
+            },
+            seq,
+            encodeArcAddMulticastFlow(seq, added.address, added.port, added.channelIds, Boolean(added.isAes67))
+          );
+        }
+      }
+      for (const removed of dev.multicastFlows) {
+        if (!updated.multicastFlows.some((f) => f.id === removed.id)) {
+          const seq = nextSeq();
+          void dispatchArcCommand(
+            dev,
+            { type: 'delete_multicast_flow', address: removed.address },
+            seq,
+            encodeArcDeleteMulticastFlow(seq, removed.address)
+          );
+        }
+      }
+    }
+
     if (logMessage && dev) {
       addEvent(dev.name, category, logMessage);
       showToast(logMessage);
@@ -516,12 +1023,12 @@ export default function App() {
         ),
       }))
     );
-    addPacket(
-      createArcLogEntry(
-        encodeArcSetDeviceNamePacket(nextSeq(), newName),
-        `${oldDev.primaryNet.ip}:4440`,
-        'TX'
-      )
+    const nameSeq = nextSeq();
+    void dispatchArcCommand(
+      oldDev,
+      { type: 'set_device_name', newName },
+      nameSeq,
+      encodeArcSetDeviceNamePacket(nameSeq, newName)
     );
     addEvent(newName, 'Device', `Dispositivo rinominato da "${oldName}" a "${newName}".`);
     showToast(`Rinominato in ${newName}`);
@@ -546,12 +1053,12 @@ export default function App() {
         ),
       }))
     );
-    addPacket(
-      createArcLogEntry(
-        encodeArcSetTxChannelNamePacket(nextSeq(), channelId, newLabel),
-        `${dev.primaryNet.ip}:4440`,
-        'TX'
-      )
+    const txSeq = nextSeq();
+    void dispatchArcCommand(
+      dev,
+      { type: 'set_tx_channel_name', channelId, newLabel },
+      txSeq,
+      encodeArcSetTxChannelNamePacket(txSeq, channelId, newLabel)
     );
     addEvent(dev.name, 'Device', `Canale Tx ${channelId} rinominato: "${oldLabel}" → "${newLabel}".`);
   };
@@ -571,6 +1078,13 @@ export default function App() {
             }
           : d
       )
+    );
+    const rxSeq = nextSeq();
+    void dispatchArcCommand(
+      dev,
+      { type: 'set_rx_channel_name', channelId, newLabel },
+      rxSeq,
+      encodeArcSetRxChannelNamePacket(rxSeq, channelId, newLabel)
     );
     addEvent(dev.name, 'Device', `Canale Rx ${channelId} rinominato in "${newLabel}".`);
   };
@@ -601,12 +1115,12 @@ export default function App() {
         };
       })
     );
-    addPacket(
-      createArcLogEntry(
-        encodeArcSubscriptionPacket(nextSeq(), rxChannelId, txChannelLabel, txDeviceName),
-        `${rxDev.primaryNet.ip}:4440`,
-        'TX'
-      )
+    const subSeq = nextSeq();
+    void dispatchArcCommand(
+      rxDev,
+      { type: 'add_subscription', rxChannelId, txChannelLabel, txDeviceName },
+      subSeq,
+      encodeArcSubscriptionPacket(subSeq, rxChannelId, txChannelLabel, txDeviceName)
     );
     addEvent(
       rxDev.name,
@@ -625,12 +1139,12 @@ export default function App() {
           : d
       )
     );
-    addPacket(
-      createArcLogEntry(
-        encodeArcClearSubscriptionPacket(nextSeq(), rxChannelId),
-        `${rxDev.primaryNet.ip}:4440`,
-        'TX'
-      )
+    const clrSeq = nextSeq();
+    void dispatchArcCommand(
+      rxDev,
+      { type: 'clear_subscription', rxChannelId },
+      clrSeq,
+      encodeArcClearSubscriptionPacket(clrSeq, rxChannelId)
     );
     addEvent(rxDev.name, 'Routing', `Rimossa sottoscrizione dal canale Rx ${rxChannelId}.`);
   };
@@ -639,12 +1153,6 @@ export default function App() {
     setDevices((prev) => [...prev, newDevice]);
     addEvent(newDevice.name, 'Device', `Dispositivo aggiunto alla rete (${newDevice.model}, ${newDevice.primaryNet.ip}).`);
     showToast(`${newDevice.name} aggiunto alla rete.`);
-  };
-
-  const handleResetDemo = () => {
-    setDevices(INITIAL_DEVICES);
-    setEvents(INITIAL_EVENTS);
-    showToast('Rete demo ripristinata ai valori iniziali.');
   };
 
   const activeDeviceView = deviceViewTarget
@@ -663,10 +1171,12 @@ export default function App() {
       <div className="px-5 py-2.5 border-b border-slate-200 dark:border-[#2B3340] bg-white/75 dark:bg-[#131820] flex flex-wrap items-center justify-between gap-3 text-[12px]">
         <div className="flex flex-wrap items-center gap-2 text-slate-600 dark:text-slate-400">
           <span className="tabular-nums font-medium text-slate-800 dark:text-slate-200">
-            {devices.length} dispositivi
+            {devices.length} {devices.length === 1 ? 'dispositivo' : 'dispositivi'}
           </span>
           <span aria-hidden="true">·</span>
-          <span className="tabular-nums">{activeRouteCount} sottoscrizioni attive</span>
+          <span className="tabular-nums">
+            {activeRouteCount} {activeRouteCount === 1 ? 'sottoscrizione attiva' : 'sottoscrizioni attive'}
+          </span>
           <span aria-hidden="true">·</span>
           <span>
             Leader: <span className="font-mono text-slate-800 dark:text-slate-200">{leaderDevice?.name ?? 'Nessuno'}</span>
@@ -680,20 +1190,32 @@ export default function App() {
         <div className="flex items-center gap-2">
           <button
             type="button"
+            onClick={() => {
+              const next = !liveUdpEnabled;
+              setLiveUdpEnabled(next);
+              showToast(
+                next
+                  ? 'Invio reale UDP ARC (porta 4440) attivato.'
+                  : 'Modalità offline locale: i comandi vengono solo registrati nel Packet Inspector.'
+              );
+            }}
+            aria-pressed={liveUdpEnabled}
+            title="Attiva o sospendi l'invio reale dei pacchetti Dante ARC su UDP 4440"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 text-[12px] font-medium rounded-md border whitespace-nowrap transition-colors ${
+              liveUdpEnabled
+                ? 'text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700 bg-emerald-50/70 dark:bg-emerald-950/30 hover:bg-emerald-100/70 dark:hover:bg-emerald-950/50'
+                : 'text-slate-600 dark:text-slate-400 border-slate-200 dark:border-[#2B3340] bg-transparent hover:bg-slate-200/60 dark:hover:bg-[#1C222B]'
+            }`}
+          >
+            UDP Live: {liveUdpEnabled ? 'ON' : 'OFF'}
+          </button>
+          <button
+            type="button"
             onClick={() => setShowAddDevice(true)}
             className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-[#1C222B] rounded-md whitespace-nowrap"
           >
             <Plus className="w-3.5 h-3.5" />
             Nuovo Nodo
-          </button>
-          <button
-            type="button"
-            onClick={handleResetDemo}
-            title="Ripristina configurazione demo iniziale"
-            className="inline-flex items-center gap-1 px-2.5 py-1 text-[12px] font-medium text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-[#1C222B] rounded-md whitespace-nowrap"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            Reset Demo
           </button>
           <button
             type="button"
@@ -719,6 +1241,10 @@ export default function App() {
               setDeviceViewTarget({ deviceId, subTab: initialSubTab })
             }
             onClearAllDeviceRx={handleClearAllDeviceRx}
+            onDiscoverLan={handleDiscoverLan}
+            discoveringLan={discoveringLan}
+            onOpenLinuxHost={() => setActiveTab('linux_host')}
+            onOpenAddDevice={() => setShowAddDevice(true)}
           />
         )}
 
@@ -738,6 +1264,7 @@ export default function App() {
           <DeviceInfoView
             devices={devices}
             onToggleIdentify={handleToggleIdentify}
+            onSyncDevice={handleSyncSingleDevice}
             onOpenDeviceView={(deviceId, subTab = 'config') =>
               setDeviceViewTarget({ deviceId, subTab })
             }
@@ -748,10 +1275,23 @@ export default function App() {
         {activeTab === 'network_status' && (
           <NetworkStatusView
             devices={devices}
-            onTogglePrimaryLink={handleTogglePrimaryLink}
             onOpenDeviceView={(deviceId, subTab = 'network') =>
               setDeviceViewTarget({ deviceId, subTab })
             }
+          />
+        )}
+
+        {activeTab === 'vsoundcard' && (
+          <VirtualSoundcardView
+            onSyncLocalBridge={(ip, arcPort, conmonPort) => {
+              void handleSyncSingleDevice(ip, arcPort, conmonPort).then((res) => {
+                if (res.ok) setActiveTab('routing');
+              });
+            }}
+            onNotify={(message, severity = 'info') => {
+              addEvent('Virtual Soundcard', 'AES67', message, severity);
+              showToast(message, severity === 'info' ? 'ok' : 'warn');
+            }}
           />
         )}
 
@@ -770,6 +1310,7 @@ export default function App() {
             devices={devices}
             savedPresets={savedPresets}
             packets={packets}
+            liveUdpEnabled={liveUdpEnabled}
             onRefreshPresets={refreshPresets}
             onExportXml={() => handleExportXml()}
             onImportXmlText={handleImportXmlText}
@@ -779,6 +1320,9 @@ export default function App() {
               showToast('Cattura pacchetti svuotata.');
             }}
             onAddPacket={addPacket}
+            onAddPackets={addPackets}
+            onMergeDevices={mergeDiscoveredDevices}
+            onSyncDeviceByIp={handleSyncSingleDevice}
             onLogLinuxEvent={(msg, sev = 'info') => addEvent('Linux Host', 'Linux', msg, sev)}
           />
         )}
