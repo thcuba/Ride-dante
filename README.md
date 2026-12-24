@@ -154,3 +154,5 @@ src/
 
 - **DAW Linux (Reaper, Ardour, Carla):** il motore interno gestisce il trasporto RTP/SAP AES67 in userspace; per esporre una vera scheda audio di sistema è necessario installare in locale il file generato per **PipeWire** (`~/.config/pipewire/pipewire.conf.d/50-aes67-vsoundcard.conf`) oppure il driver kernel **RAVENNA/AES67 ALSA** (`aes67-linux-daemon`).
 - **Compatibilità hardware Dante:** poiché il protocollo Dante ARC/ConMon non è ufficialmente pubblico, i primi test con hardware fisico di produttori specifici possono richiedere piccoli adattamenti di opcode in base alla versione firmware.
+
+Pull requests are welcome. One fix or one feature per PR, built and tested 
