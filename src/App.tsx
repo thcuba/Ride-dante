@@ -5,14 +5,22 @@ import { RoutingMatrix } from './components/RoutingMatrix';
 import { ClockStatusView } from './components/ClockStatusView';
 import { DeviceInfoView } from './components/DeviceInfoView';
 import { NetworkStatusView } from './components/NetworkStatusView';
+import { SubnetDiscoveryView } from './components/SubnetDiscoveryView';
 import { EventsView } from './components/EventsView';
 import { LinuxHostView } from './components/LinuxHostView';
 import { VirtualSoundcardView } from './components/VirtualSoundcardView';
 import { DeviceViewModal, type DeviceViewSubTab } from './components/DeviceViewModal';
 import { AddDeviceModal } from './components/AddDeviceModal';
-import type { AppTab, DanteDevice, DanteEvent, SavedPresetRecord } from './types/dante';
+import type {
+  AppTab,
+  CrosspointSyncState,
+  DanteDevice,
+  DanteEvent,
+  SavedPresetRecord,
+} from './types/dante';
 import {
   computeClockStates,
+  computeDiagonalPatchTargets,
   exportPresetXml,
   parsePresetXml,
   resolveAllSubscriptions,
@@ -115,6 +123,7 @@ export default function App() {
     }
   });
   const [discoveringLan, setDiscoveringLan] = useState(false);
+  const [routeStates, setRouteStates] = useState<Record<string, CrosspointSyncState>>({});
   const seqRef = useRef(1);
   const [toast, setToast] = useState<{ message: string; tone: 'ok' | 'warn' } | null>(null);
 
@@ -326,11 +335,15 @@ export default function App() {
       command: ArcCommandPayload,
       sequenceId: number,
       localFrame: Uint8Array
-    ) => {
+    ): Promise<{
+      status: 'ack' | 'nack' | 'timeout' | 'error' | 'offline';
+      note: string;
+      rttMs?: number;
+    }> => {
       const target = `${device.primaryNet.ip}:4440`;
       if (!liveUdpEnabled) {
         addPacket(createArcLogEntry(localFrame, target, 'TX'));
-        return;
+        return { status: 'offline', note: `UDP Live OFF — comando registrato solo localmente.` };
       }
 
       try {
@@ -349,14 +362,15 @@ export default function App() {
         const nowIso = new Date().toISOString();
 
         if (!res.ok) {
+          const note = data.error || `Comando UDP rifiutato per ${target}.`;
           addPacket(createArcLogEntry(localFrame, target, 'TX'));
-          addEvent(device.name, 'Network', data.error || `Comando UDP rifiutato per ${target}.`, 'warning');
+          addEvent(device.name, 'Network', note, 'warning');
           setDevices((prev) =>
             prev.map((d) =>
               d.id === device.id ? { ...d, lastSyncAt: nowIso, lastSyncStatus: 'error' } : d
             )
           );
-          return;
+          return { status: 'error', note };
         }
 
         addPacket({
@@ -391,24 +405,27 @@ export default function App() {
           data.status === 'ack' || data.status === 'nack' || data.status === 'timeout'
             ? data.status
             : 'error';
+        const note = String(data.note || `${command.type} → ${statusVal.toUpperCase()}`);
         setDevices((prev) =>
           prev.map((d) =>
             d.id === device.id ? { ...d, lastSyncAt: nowIso, lastSyncStatus: statusVal } : d
           )
         );
         if (statusVal !== 'ack') {
-          addEvent(device.name, 'Network', data.note, statusVal === 'nack' ? 'error' : 'warning');
+          addEvent(device.name, 'Network', note, statusVal === 'nack' ? 'error' : 'warning');
         } else {
-          addEvent(device.name, 'Network', data.note, 'info');
+          addEvent(device.name, 'Network', note, 'info');
         }
+        return {
+          status: statusVal,
+          note,
+          rttMs: typeof data.rttMs === 'number' ? data.rttMs : undefined,
+        };
       } catch {
+        const note = `Backend UDP locale non raggiungibile per inviare ${command.type} verso ${target}.`;
         addPacket(createArcLogEntry(localFrame, target, 'TX'));
-        addEvent(
-          device.name,
-          'Network',
-          `Backend UDP locale non raggiungibile per inviare ${command.type} verso ${target}.`,
-          'warning'
-        );
+        addEvent(device.name, 'Network', note, 'warning');
+        return { status: 'error', note };
       }
     },
     [addEvent, addPacket, liveUdpEnabled]
@@ -634,34 +651,45 @@ export default function App() {
       return;
     }
 
-    const txIdx = txDevice.txChannels.findIndex((c) => c.id === txChannelId);
-    const rxIdx = rxDevice.rxChannels.findIndex((c) => c.id === rxChannelId);
-    if (txIdx < 0 || rxIdx < 0) return;
+    const pairs = computeDiagonalPatchTargets(
+      txDevice,
+      txChannelId,
+      rxDevice,
+      rxChannelId,
+      diagonalMode,
+      4
+    );
+    if (pairs.length === 0) return;
 
-    const span = diagonalMode ? Math.min(4, txDevice.txChannels.length - txIdx, rxDevice.rxChannels.length - rxIdx) : 1;
-    const txChFirst = txDevice.txChannels[txIdx];
-    const rxChFirst = rxDevice.rxChannels[rxIdx];
+    const firstPair = pairs[0];
     const alreadyConnected = rxDevice.subscriptions.some(
       (s) =>
-        s.rxChannelId === rxChFirst.id &&
+        s.rxChannelId === firstPair.rxChannelId &&
         s.txDeviceName === txDevice.name &&
-        s.txChannelLabel === txChFirst.label
+        s.txChannelLabel === firstPair.txLabel
     );
 
+    // Snapshot previous subscriptions for the touched Rx channels so we can roll back on hardware NACK
+    const previousSubsByRx = new Map(
+      pairs.map((p) => [
+        p.rxChannelId,
+        rxDevice.subscriptions.find((s) => s.rxChannelId === p.rxChannelId),
+      ])
+    );
+
+    const nowIso = new Date().toISOString();
     setDevices((prev) =>
       prev.map((d) => {
         if (d.id !== rxDevice.id) return d;
-        let nextSubs = [...d.subscriptions];
-        for (let offset = 0; offset < span; offset++) {
-          const tCh = txDevice.txChannels[txIdx + offset];
-          const rCh = d.rxChannels[rxIdx + offset];
-          nextSubs = nextSubs.filter((s) => s.rxChannelId !== rCh.id);
-          if (!alreadyConnected) {
+        const touchedRxIds = new Set(pairs.map((p) => p.rxChannelId));
+        let nextSubs = d.subscriptions.filter((s) => !touchedRxIds.has(s.rxChannelId));
+        if (!alreadyConnected) {
+          for (const pair of pairs) {
             nextSubs.push({
-              rxChannelId: rCh.id,
+              rxChannelId: pair.rxChannelId,
               txDeviceName: txDevice.name,
-              txChannelLabel: tCh.label,
-              createdAt: new Date().toISOString(),
+              txChannelLabel: pair.txLabel,
+              createdAt: nowIso,
             });
           }
         }
@@ -669,34 +697,113 @@ export default function App() {
       })
     );
 
+    if (liveUdpEnabled) {
+      setRouteStates((prev) => {
+        const next = { ...prev };
+        for (const pair of pairs) {
+          next[`${rxDevice.id}:${pair.rxChannelId}`] = {
+            status: 'pending',
+            detail: alreadyConnected ? 'Invio scollegamento ARC…' : 'Invio connessione ARC…',
+            txDeviceId: txDevice.id,
+            txChannelId: pair.txChannelId,
+            updatedAt: nowIso,
+          };
+        }
+        return next;
+      });
+    }
+
     // Send real binary Dante ARC packet(s) via UDP backend (or log offline when UDP Live is OFF)
-    for (let offset = 0; offset < span; offset++) {
-      const tCh = txDevice.txChannels[txIdx + offset];
-      const rCh = rxDevice.rxChannels[rxIdx + offset];
+    for (const pair of pairs) {
       const seq = nextSeq();
+      const routeKey = `${rxDevice.id}:${pair.rxChannelId}`;
       const frame = alreadyConnected
-        ? encodeArcClearSubscriptionPacket(seq, rCh.id)
-        : encodeArcSubscriptionPacket(seq, rCh.id, tCh.label, txDevice.name);
+        ? encodeArcClearSubscriptionPacket(seq, pair.rxChannelId)
+        : encodeArcSubscriptionPacket(seq, pair.rxChannelId, pair.txLabel, txDevice.name);
       void dispatchArcCommand(
         rxDevice,
         alreadyConnected
-          ? { type: 'clear_subscription', rxChannelId: rCh.id }
+          ? { type: 'clear_subscription', rxChannelId: pair.rxChannelId }
           : {
               type: 'add_subscription',
-              rxChannelId: rCh.id,
-              txChannelLabel: tCh.label,
+              rxChannelId: pair.rxChannelId,
+              txChannelLabel: pair.txLabel,
               txDeviceName: txDevice.name,
             },
         seq,
         frame
-      );
+      ).then((result) => {
+        const finalStatus = result.status;
+        if (finalStatus === 'offline') {
+          setRouteStates((prev) => {
+            if (!prev[routeKey]) return prev;
+            const next = { ...prev };
+            delete next[routeKey];
+            return next;
+          });
+          return;
+        }
+
+        const doneIso = new Date().toISOString();
+        if (finalStatus === 'ack') {
+          setRouteStates((prev) => ({
+            ...prev,
+            [routeKey]: {
+              status: 'ack',
+              detail: result.rttMs !== undefined ? `ACK ${result.rttMs} ms` : 'ACK',
+              txDeviceId: txDevice.id,
+              txChannelId: pair.txChannelId,
+              updatedAt: doneIso,
+            },
+          }));
+          window.setTimeout(() => {
+            setRouteStates((prev) => {
+              const curr = prev[routeKey];
+              if (!curr || curr.status !== 'ack' || curr.updatedAt !== doneIso) return prev;
+              const next = { ...prev };
+              delete next[routeKey];
+              return next;
+            });
+          }, 1800);
+          return;
+        }
+
+        if (finalStatus === 'nack') {
+          // Hardware explicitly rejected the route — restore prior subscription state
+          const prevSub = previousSubsByRx.get(pair.rxChannelId);
+          setDevices((prev) =>
+            prev.map((d) => {
+              if (d.id !== rxDevice.id) return d;
+              const filtered = d.subscriptions.filter((s) => s.rxChannelId !== pair.rxChannelId);
+              return { ...d, subscriptions: prevSub ? [...filtered, prevSub] : filtered };
+            })
+          );
+          showToast(`NACK da ${rxDevice.name}: ${pair.rxLabel} non modificato.`, 'warn');
+        } else if (finalStatus === 'timeout') {
+          showToast(
+            `Nessun ACK UDP da ${rxDevice.name} (${rxDevice.primaryNet.ip}:4440) su ${pair.rxLabel}.`,
+            'warn'
+          );
+        }
+
+        setRouteStates((prev) => ({
+          ...prev,
+          [routeKey]: {
+            status: finalStatus,
+            detail: result.note,
+            txDeviceId: txDevice.id,
+            txChannelId: pair.txChannelId,
+            updatedAt: doneIso,
+          },
+        }));
+      });
     }
 
     const actionText = alreadyConnected ? 'Rimossa connessione' : 'Connesso';
     const detail =
-      span > 1
-        ? `${actionText} blocco diagonale (${span} ch): ${txDevice.name} → ${rxDevice.name}`
-        : `${actionText}: ${txChFirst.label}@${txDevice.name} → ${rxChFirst.label}@${rxDevice.name}`;
+      pairs.length > 1
+        ? `${actionText} blocco diagonale (${pairs.length} ch): ${txDevice.name} → ${rxDevice.name}`
+        : `${actionText}: ${firstPair.txLabel}@${txDevice.name} → ${firstPair.rxLabel}@${rxDevice.name}`;
     addEvent(rxDevice.name, 'Routing', detail);
     showToast(detail);
   };
@@ -715,6 +822,13 @@ export default function App() {
         encodeArcClearSubscriptionPacket(seq, s.rxChannelId)
       );
     }
+    setRouteStates((prev) => {
+      const next = { ...prev };
+      for (const key of Object.keys(next)) {
+        if (key.startsWith(`${rxDeviceId}:`)) delete next[key];
+      }
+      return next;
+    });
     setDevices((prev) =>
       prev.map((d) => (d.id === rxDeviceId && !d.security.locked ? { ...d, subscriptions: [] } : d))
     );
@@ -1236,6 +1350,7 @@ export default function App() {
           <RoutingMatrix
             devices={devices}
             resolvedSubscriptions={resolvedSubscriptions}
+            routeStates={routeStates}
             onToggleRoute={handleToggleRoute}
             onOpenDeviceView={(deviceId, initialSubTab = 'receive') =>
               setDeviceViewTarget({ deviceId, subTab: initialSubTab })
@@ -1243,6 +1358,7 @@ export default function App() {
             onClearAllDeviceRx={handleClearAllDeviceRx}
             onDiscoverLan={handleDiscoverLan}
             discoveringLan={discoveringLan}
+            onOpenDiscovery={() => setActiveTab('discovery')}
             onOpenLinuxHost={() => setActiveTab('linux_host')}
             onOpenAddDevice={() => setShowAddDevice(true)}
           />
@@ -1278,6 +1394,19 @@ export default function App() {
             onOpenDeviceView={(deviceId, subTab = 'network') =>
               setDeviceViewTarget({ deviceId, subTab })
             }
+          />
+        )}
+
+        {activeTab === 'discovery' && (
+          <SubnetDiscoveryView
+            devices={devices}
+            onSyncDevice={handleSyncSingleDevice}
+            onAddPackets={addPackets}
+            onNotify={(message, severity = 'info') => {
+              addEvent('Subnet Discovery', 'Network', message, severity);
+              showToast(message, severity === 'info' ? 'ok' : 'warn');
+            }}
+            onOpenRouting={() => setActiveTab('routing')}
           />
         )}
 

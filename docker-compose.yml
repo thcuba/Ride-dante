@@ -1,0 +1,12 @@
+services:
+  dante-control-linux:
+    build: .
+    container_name: dante-control-linux
+    # Necessario su Linux per mDNS (5353), ARC (4440), ConMon (8700), SAP (9875) e multicast AES67 (239.x)
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=production
+      - PORT=3000
+    volumes:
+      - ./data:/app/.data

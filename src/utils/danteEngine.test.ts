@@ -4,7 +4,9 @@ import {
   areInSameSubnet,
   calculateFlowUsage,
   calculateStreamBandwidthMbps,
+  classifySignalDot,
   computeClockStates,
+  computeDiagonalPatchTargets,
   detectSubnetMismatches,
   exportPresetXml,
   generateLinuxCommands,
@@ -228,3 +230,46 @@ test('generateLinuxCommands sanitizes interface name', () => {
   assert.ok(cmds.firewall.includes('4440'));
   assert.ok(cmds.firewall.includes('319:320'));
 });
+
+test('computeDiagonalPatchTargets respects bounds, diagonal span, and blocks self-routing', () => {
+  const tx = makeDevice({ id: 'tx', name: 'Stagebox' });
+  const rx = makeDevice({ id: 'rx', name: 'Console' });
+
+  // Single pair
+  const single = computeDiagonalPatchTargets(tx, 1, rx, 2, false);
+  assert.equal(single.length, 1);
+  assert.deepEqual(single[0], {
+    txChannelId: 1,
+    txLabel: 'Tx-1',
+    rxChannelId: 2,
+    rxLabel: 'Rx-2',
+  });
+
+  // Diagonal capped by shorter remaining channel list
+  const rxShort = makeDevice({
+    id: 'rx-short',
+    name: 'Compact',
+    rxChannels: [
+      { id: 1, label: 'Rx-1' },
+      { id: 2, label: 'Rx-2' },
+    ],
+  });
+  const diag = computeDiagonalPatchTargets(tx, 1, rxShort, 1, true, 4);
+  assert.equal(diag.length, 2);
+  assert.equal(diag[1].txChannelId, 2);
+  assert.equal(diag[1].rxChannelId, 2);
+
+  // Self-routing rejected
+  assert.deepEqual(computeDiagonalPatchTargets(tx, 1, tx, 1, true), []);
+});
+
+test('classifySignalDot maps real dBFS telemetry and fallback connection states', () => {
+  assert.equal(classifySignalDot(-1.5, true), 'clip');
+  assert.equal(classifySignalDot(-8, true), 'hot');
+  assert.equal(classifySignalDot(-24, false), 'signal');
+  assert.equal(classifySignalDot(-72, true), 'idle');
+  assert.equal(classifySignalDot(-72, false), 'off');
+  assert.equal(classifySignalDot(undefined, true), 'idle');
+  assert.equal(classifySignalDot(undefined, false), 'off');
+});
+

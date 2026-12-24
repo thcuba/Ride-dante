@@ -63,11 +63,83 @@ npm run start
 
 ---
 
+## Installazione Automatica su Linux (Dipendenze Esterne)
+
+Lo script `scripts/install-linux-deps.sh` supporta **Debian/Ubuntu/Mint/Pop!_OS** (`apt`), **Fedora/RHEL/Rocky/Alma** (`dnf`) e **Arch/Manjaro/EndeavourOS** (`pacman`). Installa i pacchetti di sistema (`avahi-daemon`, `avahi-utils`, `nss-mdns`, `linuxptp`, `pipewire`, `wireplumber`, `alsa-utils`, `iproute2`), configura `/etc/linuxptp/aes67.cfg`, verifica Node.js `>= 22` ed esegue `npm install && npm run build`.
+
+```bash
+# Anteprima senza modifiche
+bash scripts/install-linux-deps.sh --dry-run
+
+# Installazione completa con profilo PipeWire AES67, regole UFW e servizio systemd
+bash scripts/install-linux-deps.sh \
+  --iface eth0 \
+  --with-pipewire-config \
+  --configure-ufw \
+  --with-systemd
+```
+
+Opzioni aggiuntive:
+- `--ptp-domain <0-127>` per impostare il dominio PTPv2 in `/etc/linuxptp/aes67.cfg`
+- `--port <1024-65535>` per cambiare la porta HTTP locale (default `3000`)
+- `--with-ravenna-alsa` per installare anche dipendenze build e header kernel per il driver `MergingTechnologies/ravenna-alsa-lkm` (la compilazione e il caricamento del modulo `.ko` restano manuali con `root`)
+- `--skip-npm` per installare solo i pacchetti di sistema
+
+### Avvio con Docker (Linux LAN)
+
+Il `Dockerfile` include i tool userspace Linux (`avahi-utils`, `linuxptp`, `pipewire`, `wireplumber`, `alsa-utils`, `iproute2`) e `docker-compose.yml` usa `network_mode: host` per permettere multicast AES67, mDNS e ARC sulla rete locale:
+
+```bash
+docker compose up --build -d
+```
+
+> Nota: `snd-aloop` e `ravenna-alsa-lkm` sono moduli del kernel Linux e vanno gestiti direttamente sul sistema host (non dentro un container isolato).
+
+---
+
+## Installer Grafico Windows (`.exe` con Inno Setup 6)
+
+È disponibile un pacchetto completo per **Windows 10/11** limitato al server locale e ai protocolli UDP nativi (ARC, ConMon, mDNS raw, RTP AES67, SAP/SDP), senza driver kernel esterni e senza toccare la configurazione Linux:
+
+- **Wizard grafico in italiano (`deploy/windows/dante-control.iss`):** installa l'app già compilata con runtime **Node.js 22 portatile** verificato via SHA-256, crea collegamenti Desktop/Menu Start con avvio silenzioso (`launcher.ps1` + `start-dante-control.vbs`), offre avvio automatico opzionale e configura regole **Windows Firewall** reversibili per la LAN privata (`UDP 4440, 8700, 5353, 9875, 5004–5020` e `TCP 3000` su `LocalSubnet`).
+- **Preset utente:** su Windows vengono salvati in `%LOCALAPPDATA%\DanteControlLinux` per evitare problemi di permessi in `Program Files` e poterli conservare o rimuovere alla disinstallazione.
+
+### Compilazione locale su Windows
+
+Requisiti: **PowerShell 7+** (o Windows PowerShell), **Node.js >= 22**, **Inno Setup 6** (`ISCC.exe`).
+
+```powershell
+# Compila frontend, include Node.js 22 portatile (con verifica SHA-256) e genera il file .exe
+pwsh -File scripts/build-windows-installer.ps1 -Version 1.0.0
+
+# Opzionale: usa un node.exe locale già presente e/o firma Authenticode
+pwsh -File scripts/build-windows-installer.ps1 `
+  -Version 1.0.0 `
+  -NodeExePath "C:\Program Files\nodejs\node.exe" `
+  -SignCertPath "C:\certs\codesign.pfx" `
+  -SignCertPassword "<password>"
+```
+
+L'eseguibile finale viene salvato in `build-win/out/DanteControlLinux-Setup-<versione>-x64.exe`.
+
+### Build automatica su GitHub Actions (Linux & Windows)
+
+| Workflow | Trigger | Output |
+| --- | --- | --- |
+| `.github/workflows/ci.yml` | Push su `main`/`master` e PR | Lint TypeScript, `28` test unitari, build e validazione script su Linux e Windows |
+| `.github/workflows/build-linux.yml` | Manuale (`workflow_dispatch`) o `workflow_call` | Archivio `dante-control-linux-<v>-linux-x64.tar.gz` + `.sha256` |
+| `.github/workflows/build-windows-installer.yml` | Manuale (`workflow_dispatch`) o `workflow_call` | Installer `DanteControlLinux-Setup-<v>-x64.exe` + `.sha256` |
+| `.github/workflows/release.yml` | Push di tag `v*` (es. `v1.0.0`) | Esegue entrambe le build e pubblica la GitHub Release con artefatti e checksum |
+
+> Nota SmartScreen: se l'eseguibile `.exe` non è firmato con un certificato Authenticode, Windows Defender SmartScreen può mostrare un avviso al primo avvio.
+
+---
+
 ## Test Automatici
 
 ### Test unitari (codec ARC, ConMon, mDNS, XML, RTP/SAP/SDP AES67, validatori)
 ```bash
-npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts src/utils/aes67Engine.test.ts
+npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts src/utils/aes67Engine.test.ts src/server/platform.test.ts
 ```
 
 ### Test end-to-end su nodo Dante virtuale CLI
@@ -112,7 +184,15 @@ npx --yes tsx scripts/virtual-dante-network.ts --serve
 
 ```text
 server.ts                              # Server Express, route Dante/AES67, socket UDP e Vite middleware
-scripts/virtual-dante-network.ts       # Harness CLI esterno per test end-to-end ARC/ConMon
+Dockerfile                             # Immagine Node 22 con tool userspace audio/rete Linux
+docker-compose.yml                     # Avvio rapido con network_mode: host
+deploy/                                # Template systemd, PipeWire AES67 e ptp4l
+deploy/windows/                        # Script Inno Setup (.iss), launcher PowerShell e wrapper silenzioso
+.github/workflows/                     # Build automatica installer Windows .exe su windows-latest
+scripts/
+  install-linux-deps.sh                # Installer multi-distro per dipendenze Linux + build
+  build-windows-installer.ps1          # Packaging + compilazione Inno Setup per Windows
+  virtual-dante-network.ts             # Harness CLI esterno per test end-to-end ARC/ConMon
 src/
   App.tsx                              # Stato rete, polling ConMon, dispatch ARC, toast e navigazione
   types/dante.ts                       # Tipi condivisi

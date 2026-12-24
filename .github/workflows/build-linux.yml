@@ -1,0 +1,105 @@
+name: Build Linux Package
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Versione pacchetto (es. 1.0.0)'
+        required: false
+        default: '1.0.0'
+  workflow_call:
+    inputs:
+      version:
+        description: 'Versione pacchetto (es. 1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    name: Build Linux x64 tarball
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Resolve and validate version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          RAW="${INPUT_VERSION:-${REF_NAME#v}}"
+          RAW="${RAW#v}"
+          if [[ ! "${RAW}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Versione non valida: ${RAW}" >&2
+            exit 1
+          fi
+          echo "version=${RAW}" >> "${GITHUB_OUTPUT}"
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript lint
+        run: npm run lint
+
+      - name: Run unit tests
+        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts src/utils/aes67Engine.test.ts src/server/platform.test.ts
+
+      - name: Build production frontend
+        run: npm run build
+
+      - name: Validate install-linux-deps.sh
+        shell: bash
+        run: |
+          bash -n scripts/install-linux-deps.sh
+          bash scripts/install-linux-deps.sh --dry-run --iface eth0 --with-pipewire-config --with-systemd --configure-ufw --skip-npm
+
+      - name: Package Linux release archive + SHA-256
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          STAGE="build-linux/dante-control-linux-${VERSION}"
+          OUT="build-linux/out"
+          rm -rf build-linux
+          mkdir -p "${STAGE}" "${OUT}"
+
+          cp -r dist server.ts package.json README.md Dockerfile docker-compose.yml "${STAGE}/"
+          mkdir -p "${STAGE}/src" "${STAGE}/deploy" "${STAGE}/scripts"
+          cp -r src/server src/utils src/types "${STAGE}/src/"
+          find "${STAGE}/src" -type f -name '*.test.ts' -delete
+          cp deploy/aes67-ptp4l.cfg.template deploy/50-aes67-vsoundcard.conf.template deploy/dante-control-linux.service.template "${STAGE}/deploy/"
+          cp scripts/install-linux-deps.sh scripts/virtual-dante-network.ts "${STAGE}/scripts/"
+          chmod +x "${STAGE}/scripts/install-linux-deps.sh"
+
+          ARCHIVE="dante-control-linux-${VERSION}-linux-x64.tar.gz"
+          tar -C build-linux -czf "${OUT}/${ARCHIVE}" "dante-control-linux-${VERSION}"
+          (cd "${OUT}" && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
+          ls -lh "${OUT}"
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: DanteControlLinux-linux-x64
+          path: |
+            build-linux/out/*.tar.gz
+            build-linux/out/*.sha256
+          retention-days: 30

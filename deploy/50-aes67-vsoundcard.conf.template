@@ -1,0 +1,41 @@
+# ~/.config/pipewire/pipewire.conf.d/50-aes67-vsoundcard.conf
+# Virtual Soundcard AES67 per PipeWire — Generato da Dante Control Linux
+context.modules = [
+  {
+    name = libpipewire-module-rtp-sink
+    args = {
+      local.ifname = "__IFACE__"
+      destination.ip = "239.69.1.10"
+      destination.port = 5004
+      net.mtu = 1440
+      net.ttl = 32
+      net.loop = false
+      sess.min-ptime = 1
+      sess.max-ptime = 1
+      sess.name = "Linux-AES67-VSC-TX"
+      sess.media = "audio"
+      sess.sap.announce = true
+      audio.format = "S24BE"
+      audio.rate = 48000
+      audio.channels = 8
+      node.name = "aes67_vsoundcard_out"
+      node.description = "Linux-AES67-VSC (AES67 Out)"
+    }
+  }
+  {
+    name = libpipewire-module-rtp-source
+    args = {
+      local.ifname = "__IFACE__"
+      source.ip = "239.69.1.20"
+      source.port = 5006
+      sess.name = "Linux-AES67-VSC-RX"
+      sess.media = "audio"
+      sess.sap.listen = true
+      audio.format = "S24BE"
+      audio.rate = 48000
+      audio.channels = 8
+      node.name = "aes67_vsoundcard_in"
+      node.description = "Linux-AES67-VSC (AES67 In)"
+    }
+  }
+]

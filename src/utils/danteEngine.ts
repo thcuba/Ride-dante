@@ -667,3 +667,73 @@ sudo ethtool --set-eee ${safeIface} eee off
 sudo ip route add 239.69.0.0/16 dev ${safeIface} metric 100`,
   };
 }
+
+export interface DiagonalPatchPair {
+  txChannelId: number;
+  txLabel: string;
+  rxChannelId: number;
+  rxLabel: string;
+}
+
+/**
+ * Computes the ordered channel pairs affected by clicking a routing matrix intersection
+ * (single pair when diagonalMode is false, or up to maxSpan consecutive pairs when true).
+ * Shared between RoutingMatrix preview and App.tsx execution so preview and action never drift.
+ */
+export function computeDiagonalPatchTargets(
+  txDevice: Pick<DanteDevice, 'id' | 'txChannels'>,
+  txChannelId: number,
+  rxDevice: Pick<DanteDevice, 'id' | 'rxChannels'>,
+  rxChannelId: number,
+  diagonalMode: boolean,
+  maxSpan = 4
+): DiagonalPatchPair[] {
+  if (txDevice.id === rxDevice.id) return [];
+  const txIdx = txDevice.txChannels.findIndex((c) => c.id === txChannelId);
+  const rxIdx = rxDevice.rxChannels.findIndex((c) => c.id === rxChannelId);
+  if (txIdx < 0 || rxIdx < 0) return [];
+
+  const span = diagonalMode
+    ? Math.max(
+        1,
+        Math.min(
+          maxSpan,
+          txDevice.txChannels.length - txIdx,
+          rxDevice.rxChannels.length - rxIdx
+        )
+      )
+    : 1;
+
+  const pairs: DiagonalPatchPair[] = [];
+  for (let offset = 0; offset < span; offset++) {
+    const tCh = txDevice.txChannels[txIdx + offset];
+    const rCh = rxDevice.rxChannels[rxIdx + offset];
+    pairs.push({
+      txChannelId: tCh.id,
+      txLabel: tCh.label,
+      rxChannelId: rCh.id,
+      rxLabel: rCh.label,
+    });
+  }
+  return pairs;
+}
+
+export type SignalDotLevel = 'clip' | 'hot' | 'signal' | 'idle' | 'off';
+
+/**
+ * Maps real ConMon/AES67 dBFS telemetry (when available) plus connection state
+ * to a clear visual indicator tier for routing matrix level dots.
+ */
+export function classifySignalDot(
+  signalDb: number | undefined,
+  isConnected: boolean
+): SignalDotLevel {
+  if (typeof signalDb === 'number' && Number.isFinite(signalDb)) {
+    if (signalDb >= -3) return 'clip';
+    if (signalDb >= -12) return 'hot';
+    if (signalDb > -60) return 'signal';
+    return isConnected ? 'idle' : 'off';
+  }
+  return isConnected ? 'idle' : 'off';
+}
+

@@ -53,6 +53,17 @@ import {
   validateVirtualSoundcardConfig,
   virtualSoundcardManager,
 } from './src/server/virtualSoundcardService.ts';
+import {
+  commandExistsOnPlatform,
+  formatMissingHostToolNotes,
+  isWindowsPlatform,
+  resolveDataDir,
+} from './src/server/platform.ts';
+import {
+  expandAllowedSubnetTargets,
+  sortDiscoveryResults,
+  type SubnetDiscoveryRecord,
+} from './src/utils/subnetScanner.ts';
 
 const execFileAsync = promisify(execFile);
 const __filename = fileURLToPath(import.meta.url);
@@ -64,8 +75,8 @@ const isProduction = process.env.NODE_ENV === 'production';
 const app = express();
 app.use(express.json({ limit: '2mb' }));
 
-// Persistent preset store on the local Linux filesystem
-const DATA_DIR = path.resolve(__dirname, '.data');
+// Persistent preset store (Linux: .data, Windows: %LOCALAPPDATA%\DanteControlLinux)
+const DATA_DIR = resolveDataDir(__dirname);
 const PRESETS_FILE = path.join(DATA_DIR, 'presets.json');
 
 interface PresetRecord {
@@ -96,12 +107,7 @@ function writePresets(presets: PresetRecord[]): void {
 }
 
 async function commandExists(cmd: string): Promise<boolean> {
-  try {
-    await execFileAsync('which', [cmd], { timeout: 1500 });
-    return true;
-  } catch {
-    return false;
-  }
+  return commandExistsOnPlatform(cmd, 1500);
 }
 
 interface ArcExchangeResult {
@@ -332,7 +338,7 @@ async function interrogateDanteDevice(
   ip: string,
   port: number,
   meta?: Partial<DiscoveredMdnsService>,
-  discoveredVia: 'avahi' | 'mdns-raw' | 'udp-ip' = 'udp-ip',
+  discoveredVia: 'avahi' | 'mdns-raw' | 'udp-ip' | 'subnet-arc' = 'udp-ip',
   conmonPort = 8700
 ): Promise<{
   ok: boolean;
@@ -651,19 +657,17 @@ app.post('/api/network/scan', async (req, res) => {
       notes.push('Demone Avahi presente ma non attivo o inaccessibile in questo ambiente.');
     }
   } else {
-    notes.push(
-      'Pacchetto avahi-utils non installato su questo host Linux: installare con "sudo apt install avahi-utils" oppure usare la query mDNS raw in Packet Inspector.'
-    );
+    notes.push(formatMissingHostToolNotes('avahi'));
   }
 
   if (!ptp4lAvailable) {
-    notes.push('Pacchetto linuxptp (ptp4l) non trovato: installare con "sudo apt install linuxptp" per sincronizzazione PTP hardware.');
+    notes.push(formatMissingHostToolNotes('ptp4l'));
   } else {
     notes.push('linuxptp (ptp4l) disponibile per clock sync PTPv2 su Linux.');
   }
 
   if (!pipewireAvailable) {
-    notes.push('PipeWire CLI (pw-cli) non rilevato su questo ambiente container.');
+    notes.push(formatMissingHostToolNotes('pipewire'));
   } else {
     notes.push('PipeWire rilevato: pronto per bridge AES67 / SAP.');
   }
@@ -829,7 +833,9 @@ app.post('/api/dante/discover', async (req, res) => {
     }
   } else {
     notes.push(
-      'avahi-utils non installato: eseguita query multicast mDNS raw RFC-6762 su 224.0.0.251:5353.'
+      isWindowsPlatform()
+        ? formatMissingHostToolNotes('avahi')
+        : 'avahi-utils non installato: eseguita query multicast mDNS raw RFC-6762 su 224.0.0.251:5353.'
     );
   }
 
@@ -881,6 +887,253 @@ app.post('/api/dante/discover', async (req, res) => {
     packets,
     notes,
     rawOutput: rawOutput || undefined,
+  });
+});
+
+app.post('/api/dante/subnet-scan', async (req, res) => {
+  const cidrRaw = typeof req.body?.cidr === 'string' ? req.body.cidr.trim() : '';
+  const expanded = expandAllowedSubnetTargets(cidrRaw);
+  if (!expanded.ok) {
+    res.status(400).json({ error: expanded.error });
+    return;
+  }
+
+  const port = clampPort(req.body?.port, 4440);
+  const conmonPort = clampPort(req.body?.conmonPort, 8700);
+  const rawTimeout = Number(req.body?.timeoutMs);
+  const timeoutMs = Number.isFinite(rawTimeout)
+    ? Math.min(1000, Math.max(80, Math.round(rawTimeout)))
+    : 220;
+  const includeMdns = req.body?.includeMdns !== false;
+  const includeUnresponsive = req.body?.includeUnresponsive === true;
+
+  const startedAt = Date.now();
+  const notes: string[] = [];
+  const packets: PacketTrace[] = [];
+  const MAX_PACKET_TRACES = 60;
+  const pushTrace = (trace: PacketTrace) => {
+    if (packets.length < MAX_PACKET_TRACES) packets.push(trace);
+  };
+
+  const mdnsByIp = new Map<string, { svc: DiscoveredMdnsService; via: 'avahi' | 'mdns-raw' }>();
+
+  if (includeMdns) {
+    const avahiAvailable = await commandExists('avahi-browse');
+    const [avahiRes, rawMdns] = await Promise.all([
+      avahiAvailable
+        ? execFileAsync('avahi-browse', ['-rt', '-p', '_netaudio-arc._udp'], { timeout: 2200 })
+            .then(({ stdout }) => ({ ok: true as const, services: parseAvahiBrowseOutput(stdout.trim()) }))
+            .catch(() => ({ ok: false as const, services: [] as DiscoveredMdnsService[] }))
+        : Promise.resolve({ ok: false as const, services: [] as DiscoveredMdnsService[] }),
+      browseMdnsRaw('_netaudio-arc._udp.local', 900),
+    ]);
+
+    if (avahiRes.ok) {
+      for (const svc of avahiRes.services) {
+        if (svc.ip && isAllowedDanteTargetIp(svc.ip)) {
+          mdnsByIp.set(svc.ip, { svc, via: 'avahi' });
+        }
+      }
+      notes.push(`Avahi: ${avahiRes.services.length} annunci _netaudio-arc._udp rilevati.`);
+    } else if (!avahiAvailable) {
+      notes.push(
+        isWindowsPlatform()
+          ? formatMissingHostToolNotes('avahi')
+          : 'avahi-utils non installato: usata query multicast mDNS raw RFC-6762 (224.0.0.251:5353).'
+      );
+    } else {
+      notes.push('Demone Avahi non raggiungibile durante la scansione subnet.');
+    }
+
+    pushTrace(
+      makePacketTrace(
+        'TX',
+        'mDNS',
+        5353,
+        '224.0.0.251:5353',
+        'PTR_QUERY',
+        rawMdns.queryBytes,
+        `Subnet scan mDNS PTR _netaudio-arc._udp.local (${rawMdns.services.length} nodi)`
+      )
+    );
+    for (const svc of rawMdns.services) {
+      if (svc.ip && isAllowedDanteTargetIp(svc.ip) && !mdnsByIp.has(svc.ip)) {
+        mdnsByIp.set(svc.ip, { svc, via: 'mdns-raw' });
+      }
+    }
+    if (rawMdns.services.length > 0) {
+      notes.push(`mDNS raw: ${rawMdns.services.length} servizi decodificati.`);
+    }
+  }
+
+  const targets = expanded.targets;
+  const targetSet = new Set(targets);
+  const results: SubnetDiscoveryRecord[] = [];
+  const CONCURRENCY = 24;
+  let nextIndex = 0;
+  let seqCounter = Math.floor(Math.random() * 50000) + 1;
+  const allocSeq = () => {
+    seqCounter = (seqCounter + 1) & 0xffff;
+    return seqCounter === 0 ? 1 : seqCounter;
+  };
+
+  const probeHost = async (ip: string) => {
+    const mdnsEntry = mdnsByIp.get(ip);
+    const arcTargetPort = mdnsEntry ? clampPort(mdnsEntry.svc.port, port) : port;
+    const targetLabel = `${ip}:${arcTargetPort}`;
+    const frame = encodeArcGetDeviceName(allocSeq());
+    const exchange = await sendArcExchange(ip, arcTargetPort, frame, timeoutMs);
+    const nowIso = new Date().toISOString();
+
+    if (exchange.status === 'reply' && exchange.rxBuf) {
+      const header = decodeArcHeader(exchange.rxBuf);
+      if (header.valid) {
+        const isAck = header.statusCode === 0x0000 || header.statusCode === 0x0001;
+        const decodedName = decodeArcDeviceNameReply(exchange.rxBuf);
+        const deviceName =
+          decodedName ||
+          mdnsEntry?.svc.instanceName ||
+          `Dante-${ip.split('.').pop() || 'Node'}`;
+
+        let txCount: number | undefined;
+        let rxCount: number | undefined;
+        let conmonOnline: boolean | undefined;
+
+        if (isAck) {
+          const secondaryTimeout = Math.min(350, Math.max(180, timeoutMs));
+          const [countExchange, conmonExchange] = await Promise.all([
+            sendArcExchange(ip, arcTargetPort, encodeArcGetChannelCount(allocSeq()), secondaryTimeout),
+            sendArcExchange(ip, conmonPort, encodeConMonTelemetryRequest(allocSeq()), 200),
+          ]);
+
+          if (countExchange.status === 'reply' && countExchange.rxBuf) {
+            const counts = decodeArcChannelCountReply(countExchange.rxBuf);
+            if (counts) {
+              txCount = counts.txCount;
+              rxCount = counts.rxCount;
+            }
+          }
+
+          if (conmonExchange.status === 'reply' && conmonExchange.rxBuf) {
+            conmonOnline = Boolean(decodeConMonTelemetryReply(conmonExchange.rxBuf));
+          } else {
+            conmonOnline = false;
+          }
+        }
+
+        pushTrace(
+          makePacketTrace(
+            'TX',
+            'ARC',
+            arcTargetPort,
+            targetLabel,
+            'GET_DEVICE_NAME',
+            frame,
+            `Subnet probe GET_DEVICE_NAME → ${targetLabel}`
+          )
+        );
+        pushTrace(
+          makePacketTrace(
+            'RX',
+            'ARC',
+            arcTargetPort,
+            targetLabel,
+            isAck ? 'GET_DEVICE_NAME_REPLY' : 'ARC_NACK',
+            exchange.rxBuf,
+            isAck
+              ? `${deviceName} (${exchange.rttMs ?? 0} ms)`
+              : `Risposta ARC NACK 0x${header.statusCode.toString(16).padStart(4, '0')}`
+          )
+        );
+
+        results.push({
+          ip,
+          deviceName,
+          status: isAck ? 'online' : 'nack',
+          discoveredVia: mdnsEntry?.via ?? 'subnet-arc',
+          rttMs: exchange.rttMs,
+          arcPort: arcTargetPort,
+          conmonOnline,
+          txCount,
+          rxCount,
+          manufacturer: mdnsEntry?.svc.txt.mf,
+          model: mdnsEntry?.svc.txt.model || mdnsEntry?.svc.txt.prod_name,
+          lastSeenAt: nowIso,
+          detail: isAck
+            ? `Risposta ARC ACK${conmonOnline ? ' · ConMon attivo' : ''}`
+            : `Risposta ARC non-ACK (0x${header.statusCode.toString(16).padStart(4, '0')})`,
+        });
+        return;
+      }
+    }
+
+    if (mdnsEntry) {
+      results.push({
+        ip,
+        deviceName: mdnsEntry.svc.instanceName || `Dante-${ip.split('.').pop() || 'Node'}`,
+        status: 'mdns_only',
+        discoveredVia: mdnsEntry.via,
+        arcPort: arcTargetPort,
+        conmonOnline: false,
+        manufacturer: mdnsEntry.svc.txt.mf,
+        model: mdnsEntry.svc.txt.model || mdnsEntry.svc.txt.prod_name,
+        lastSeenAt: nowIso,
+        detail: `Annunciato via ${mdnsEntry.via}, nessuna risposta ARC su UDP ${arcTargetPort}.`,
+      });
+      return;
+    }
+
+    if (includeUnresponsive) {
+      const isErr = exchange.status === 'error';
+      results.push({
+        ip,
+        deviceName: '—',
+        status: isErr ? 'error' : 'timeout',
+        discoveredVia: 'subnet-arc',
+        arcPort: arcTargetPort,
+        lastSeenAt: nowIso,
+        detail: isErr
+          ? exchange.errorMessage || 'Errore socket UDP'
+          : `Nessuna risposta ARC entro ${timeoutMs} ms`,
+      });
+    }
+  };
+
+  const workers = Array.from({ length: Math.min(CONCURRENCY, targets.length) }, async () => {
+    while (nextIndex < targets.length) {
+      const idx = nextIndex++;
+      await probeHost(targets[idx]);
+    }
+  });
+  await Promise.all(workers);
+
+  // Append note if mDNS reported devices outside the scanned CIDR
+  const outsideMdnsIps = Array.from(mdnsByIp.keys()).filter((ip) => !targetSet.has(ip));
+  if (outsideMdnsIps.length > 0) {
+    notes.push(
+      `mDNS ha visto ${outsideMdnsIps.length} nodi fuori da ${expanded.cidr}: ${outsideMdnsIps.slice(0, 6).join(', ')}.`
+    );
+  }
+
+  const sorted = sortDiscoveryResults(results);
+  const onlineCount = sorted.filter((r) => r.status === 'online').length;
+  const mdnsCount = sorted.filter((r) => r.status === 'mdns_only').length;
+  const durationMs = Date.now() - startedAt;
+
+  notes.unshift(
+    `Scansionati ${targets.length} host in ${expanded.cidr} (UDP ${port}) in ${durationMs} ms: ${onlineCount} online, ${mdnsCount} solo mDNS.`
+  );
+
+  res.json({
+    cidr: expanded.cidr,
+    scannedHosts: targets.length,
+    onlineCount,
+    mdnsCount,
+    durationMs,
+    timestamp: new Date().toISOString(),
+    results: sorted,
+    packets,
+    notes,
   });
 });
 

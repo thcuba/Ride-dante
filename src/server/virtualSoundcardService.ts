@@ -5,8 +5,10 @@
 
 import dgram from 'dgram';
 import fs from 'fs';
-import { execFile } from 'child_process';
-import { promisify } from 'util';
+import {
+  canInspectProcModules,
+  commandExistsOnPlatform,
+} from './platform.ts';
 import {
   AES67_ALLOWED_ENCODINGS,
   AES67_ALLOWED_PACKET_TIMES_MS,
@@ -54,7 +56,7 @@ import {
   isValidDanteLabel,
 } from '../utils/danteWire.ts';
 
-const execFileAsync = promisify(execFile);
+
 
 interface TxRuntime {
   cfg: VirtualTxStreamConfig;
@@ -119,12 +121,7 @@ interface ArcSubscriptionEntry {
 let cachedTools: { at: number; data: LinuxAudioToolsStatus } | null = null;
 
 async function hasBinary(name: string): Promise<boolean> {
-  try {
-    await execFileAsync('which', [name], { timeout: 1200 });
-    return true;
-  } catch {
-    return false;
-  }
+  return commandExistsOnPlatform(name, 1200);
 }
 
 export async function detectLinuxAudioTools(): Promise<LinuxAudioToolsStatus> {
@@ -142,12 +139,14 @@ export async function detectLinuxAudioTools(): Promise<LinuxAudioToolsStatus> {
   ]);
   let sndAloopLoaded = false;
   let ravennaLkmLoaded = false;
-  try {
-    const modules = fs.readFileSync('/proc/modules', 'utf8');
-    sndAloopLoaded = /^snd_aloop\b/m.test(modules);
-    ravennaLkmLoaded = /MergingRavenna|ravenna_alsa/i.test(modules);
-  } catch {
-    // /proc/modules may be restricted in sandbox containers
+  if (canInspectProcModules()) {
+    try {
+      const modules = fs.readFileSync('/proc/modules', 'utf8');
+      sndAloopLoaded = /^snd_aloop\b/m.test(modules);
+      ravennaLkmLoaded = /MergingRavenna|ravenna_alsa/i.test(modules);
+    } catch {
+      // /proc/modules may be restricted in sandbox containers
+    }
   }
   const data: LinuxAudioToolsStatus = {
     pipewire,

@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ArrowRight,
   Check,
   ChevronDown,
   ChevronRight,
+  Loader2,
   Lock,
   Minus,
   Plus,
@@ -13,12 +15,22 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import type { DanteDevice, ResolvedSubscription } from '../types/dante';
-import { findMulticastFlowForChannel } from '../utils/danteEngine';
+import type {
+  CrosspointSyncState,
+  DanteDevice,
+  ResolvedSubscription,
+} from '../types/dante';
+import {
+  classifySignalDot,
+  computeDiagonalPatchTargets,
+  findMulticastFlowForChannel,
+  type SignalDotLevel,
+} from '../utils/danteEngine';
 
 interface RoutingMatrixProps {
   devices: DanteDevice[];
   resolvedSubscriptions: ResolvedSubscription[];
+  routeStates?: Record<string, CrosspointSyncState>;
   onToggleRoute: (
     txDevice: DanteDevice,
     txChannelId: number,
@@ -26,53 +38,130 @@ interface RoutingMatrixProps {
     rxChannelId: number,
     diagonalMode: boolean
   ) => void;
-  onOpenDeviceView: (deviceId: string, initialSubTab?: 'receive' | 'transmit' | 'status' | 'config' | 'network' | 'aes67') => void;
+  onOpenDeviceView: (
+    deviceId: string,
+    initialSubTab?: 'receive' | 'transmit' | 'status' | 'config' | 'network' | 'aes67'
+  ) => void;
   onClearAllDeviceRx: (rxDeviceId: string) => void;
   onDiscoverLan?: () => void;
   discoveringLan?: boolean;
+  onOpenDiscovery?: () => void;
   onOpenLinuxHost?: () => void;
   onOpenAddDevice?: () => void;
 }
 
 type MatrixFilter = 'all' | 'connected' | 'multicast' | 'issues';
 
+interface HoveredCell {
+  txDevice: DanteDevice;
+  txChannelId: number;
+  txLabel: string;
+  txSignalDb?: number;
+  rxDevice: DanteDevice;
+  rxChannelId: number;
+  rxLabel: string;
+  rxSignalDb?: number;
+}
+
+const SIGNAL_DOT_CLASSES: Record<SignalDotLevel, string> = {
+  clip: 'bg-red-600',
+  hot: 'bg-amber-500',
+  signal: 'bg-emerald-500',
+  idle: 'bg-teal-600/80 dark:bg-teal-400/70',
+  off: 'bg-slate-300 dark:bg-slate-700',
+};
+
 export function RoutingMatrix({
   devices,
   resolvedSubscriptions,
+  routeStates = {},
   onToggleRoute,
   onOpenDeviceView,
   onClearAllDeviceRx,
   onDiscoverLan,
   discoveringLan = false,
+  onOpenDiscovery,
   onOpenLinuxHost,
   onOpenAddDevice,
 }: RoutingMatrixProps) {
   const [expandedTx, setExpandedTx] = useState<Record<string, boolean>>(() =>
-    Object.fromEntries(devices.slice(0, 3).map((d) => [d.id, true]))
+    Object.fromEntries(devices.slice(0, 4).map((d) => [d.id, true]))
   );
   const [expandedRx, setExpandedRx] = useState<Record<string, boolean>>(() =>
     Object.fromEntries(devices.slice(0, 4).map((d) => [d.id, true]))
   );
+  const seenDeviceIdsRef = useRef<Set<string>>(new Set(devices.map((d) => d.id)));
+
   const [txQuery, setTxQuery] = useState('');
   const [rxQuery, setRxQuery] = useState('');
   const [matrixFilter, setMatrixFilter] = useState<MatrixFilter>('all');
   const [diagonalMode, setDiagonalMode] = useState(false);
+  const [shiftHeld, setShiftHeld] = useState(false);
   const [showSignals, setShowSignals] = useState(true);
   const [hoveredTxKey, setHoveredTxKey] = useState<string | null>(null);
   const [hoveredRxKey, setHoveredRxKey] = useState<string | null>(null);
+  const [hoveredCell, setHoveredCell] = useState<HoveredCell | null>(null);
   const txFilterRef = useRef<HTMLInputElement>(null);
 
+  // Auto-expand newly discovered/added devices while preserving explicit user collapse toggles
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
+    const newIds: string[] = [];
+    for (const dev of devices) {
+      if (!seenDeviceIdsRef.current.has(dev.id)) {
+        seenDeviceIdsRef.current.add(dev.id);
+        newIds.push(dev.id);
+      }
+    }
+    if (newIds.length === 0) return;
+
+    setExpandedTx((prev) => {
+      const next = { ...prev };
+      let expandedCount = Object.values(next).filter(Boolean).length;
+      for (const id of newIds) {
+        if (devices.length <= 6 || expandedCount < 4) {
+          next[id] = true;
+          expandedCount += 1;
+        }
+      }
+      return next;
+    });
+    setExpandedRx((prev) => {
+      const next = { ...prev };
+      let expandedCount = Object.values(next).filter(Boolean).length;
+      for (const id of newIds) {
+        if (devices.length <= 6 || expandedCount < 4) {
+          next[id] = true;
+          expandedCount += 1;
+        }
+      }
+      return next;
+    });
+  }, [devices]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setShiftHeld(true);
       if (e.key !== '/') return;
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       e.preventDefault();
       txFilterRef.current?.focus();
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key === 'Shift') setShiftHeld(false);
+    };
+    const onBlur = () => setShiftHeld(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
   }, []);
+
+  const effectiveDiagonal = diagonalMode || shiftHeld;
 
   const txDevices = useMemo(() => {
     const q = txQuery.trim().toLowerCase();
@@ -109,6 +198,17 @@ export function RoutingMatrix({
     return map;
   }, [resolvedSubscriptions]);
 
+  // Track which Tx channels are currently feeding at least one active Rx route
+  const activeTxKeys = useMemo(() => {
+    const set = new Set<string>();
+    for (const r of resolvedSubscriptions) {
+      if (r.txDeviceId && r.txChannelId !== undefined) {
+        set.add(`${r.txDeviceId}:${r.txChannelId}`);
+      }
+    }
+    return set;
+  }, [resolvedSubscriptions]);
+
   // Summary map per device pair for collapsed intersections
   const pairSummary = useMemo(() => {
     const map = new Map<string, { total: number; multicast: number; issues: number }>();
@@ -119,7 +219,11 @@ export function RoutingMatrix({
       const curr = map.get(key) ?? { total: 0, multicast: 0, issues: 0 };
       curr.total += 1;
       if (r.status === 'multicast') curr.multicast += 1;
-      if (r.status === 'sample_rate_mismatch' || r.status === 'unresolved' || r.status === 'flow_limit_exceeded') {
+      if (
+        r.status === 'sample_rate_mismatch' ||
+        r.status === 'unresolved' ||
+        r.status === 'flow_limit_exceeded'
+      ) {
         curr.issues += 1;
       }
       map.set(key, curr);
@@ -137,6 +241,26 @@ export function RoutingMatrix({
       ),
     [resolvedSubscriptions]
   );
+
+  // Preview set of diagonal crosspoint keys when hovering with Patch Diagonale or Shift
+  const diagonalPreviewSet = useMemo(() => {
+    const set = new Set<string>();
+    if (!hoveredCell || !effectiveDiagonal) return set;
+    const pairs = computeDiagonalPatchTargets(
+      hoveredCell.txDevice,
+      hoveredCell.txChannelId,
+      hoveredCell.rxDevice,
+      hoveredCell.rxChannelId,
+      true,
+      4
+    );
+    for (const pair of pairs) {
+      set.add(
+        `${hoveredCell.rxDevice.id}:${pair.rxChannelId}:${hoveredCell.txDevice.id}:${pair.txChannelId}`
+      );
+    }
+    return set;
+  }, [hoveredCell, effectiveDiagonal]);
 
   const expandAll = () => {
     setExpandedTx(Object.fromEntries(devices.map((d) => [d.id, true])));
@@ -159,7 +283,16 @@ export function RoutingMatrix({
   const txColumns = useMemo(() => {
     const cols: Array<
       | { kind: 'device'; device: DanteDevice; key: string }
-      | { kind: 'channel'; device: DanteDevice; channelId: number; label: string; isMulticast: boolean; key: string }
+      | {
+          kind: 'channel';
+          device: DanteDevice;
+          channelId: number;
+          label: string;
+          signalDb?: number;
+          isMulticast: boolean;
+          isActive: boolean;
+          key: string;
+        }
     > = [];
     for (const dev of txDevices) {
       const isExpanded = Boolean(expandedTx[dev.id]);
@@ -177,14 +310,16 @@ export function RoutingMatrix({
             device: dev,
             channelId: ch.id,
             label: ch.label,
+            signalDb: ch.signalDb,
             isMulticast: Boolean(findMulticastFlowForChannel(dev, ch.id)),
+            isActive: activeTxKeys.has(`${dev.id}:${ch.id}`),
             key: `txc:${dev.id}:${ch.id}:${idx}`,
           });
         });
       }
     }
     return cols;
-  }, [txDevices, expandedTx, txQuery]);
+  }, [txDevices, expandedTx, txQuery, activeTxKeys]);
 
   const cellMatchesFilter = (sub: ResolvedSubscription | undefined): boolean => {
     if (matrixFilter === 'all') return true;
@@ -201,6 +336,16 @@ export function RoutingMatrix({
     return true;
   };
 
+  // Resolved status for the currently hovered crosspoint readout strip
+  const hoveredResolved = hoveredCell
+    ? subLookup.get(
+        `${hoveredCell.rxDevice.id}:${hoveredCell.rxChannelId}:${hoveredCell.txDevice.name}:${hoveredCell.txLabel}`
+      )
+    : undefined;
+  const hoveredSyncState = hoveredCell
+    ? routeStates[`${hoveredCell.rxDevice.id}:${hoveredCell.rxChannelId}`]
+    : undefined;
+
   if (devices.length === 0) {
     return (
       <div className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-[#2B3340] rounded-lg px-6 py-16 flex flex-col items-center justify-center text-center">
@@ -211,15 +356,26 @@ export function RoutingMatrix({
           Nessun dispositivo Dante rilevato
         </h2>
         <p className="mt-1.5 max-w-md text-[13px] text-slate-600 dark:text-slate-400 leading-relaxed">
-          Avvia una scansione mDNS / ARC sulla rete locale da Linux Host, importa un preset XML oppure aggiungi manualmente un nodo audio.
+          Avvia una scansione mDNS / ARC sulla rete locale oppure aggiungi manualmente i nodi audio
+          per popolare la matrice di routing TX/RX.
         </p>
         <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
+          {onOpenDiscovery && (
+            <button
+              type="button"
+              onClick={onOpenDiscovery}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-[12px] font-medium bg-cyan-800 hover:bg-cyan-900 dark:bg-cyan-500 dark:text-slate-950 dark:hover:bg-cyan-400 text-white transition-colors cursor-pointer"
+            >
+              <Radar className="w-3.5 h-3.5" />
+              Subnet Discovery
+            </button>
+          )}
           {onDiscoverLan && (
             <button
               type="button"
               onClick={onDiscoverLan}
               disabled={discoveringLan}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-[12px] font-medium bg-cyan-800 hover:bg-cyan-900 dark:bg-cyan-500 dark:text-slate-950 dark:hover:bg-cyan-400 text-white transition-colors cursor-pointer disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-md text-[12px] font-medium bg-white dark:bg-[#0D1117] hover:bg-slate-50 dark:hover:bg-[#1C2128] text-slate-800 dark:text-slate-100 border border-slate-300 dark:border-[#2B3340] transition-colors cursor-pointer disabled:opacity-60"
             >
               <Radar className={`w-3.5 h-3.5 ${discoveringLan ? 'animate-spin' : ''}`} />
               {discoveringLan ? 'Scansione LAN…' : 'Scansiona Rete Dante'}
@@ -253,35 +409,55 @@ export function RoutingMatrix({
     <div className="flex flex-col gap-3">
       {/* Contextual Matrix Controls */}
       <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#161B22] border border-slate-200 dark:border-[#2B3340] rounded-lg px-4 py-2.5">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="relative flex-1 sm:flex-none min-w-[140px]">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               ref={txFilterRef}
               type="text"
               value={txQuery}
               onChange={(e) => setTxQuery(e.target.value)}
-              placeholder="Filtra Trasmettitori (Tx)…"
+              placeholder="Filtra Tx (nome/canale)…"
               aria-label="Filtra Trasmettitori"
-              className="pl-8 pr-3 py-1.5 w-48 text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-700/40"
+              className="pl-8 pr-7 py-1.5 w-full sm:w-52 text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-700/40"
             />
+            {txQuery && (
+              <button
+                type="button"
+                onClick={() => setTxQuery('')}
+                aria-label="Svuota filtro Trasmettitori"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
-          <div className="relative">
+          <div className="relative flex-1 sm:flex-none min-w-[140px]">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               value={rxQuery}
               onChange={(e) => setRxQuery(e.target.value)}
-              placeholder="Filtra Ricevitori (Rx)…"
+              placeholder="Filtra Rx (nome/canale)…"
               aria-label="Filtra Ricevitori"
-              className="pl-8 pr-3 py-1.5 w-48 text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-700/40"
+              className="pl-8 pr-7 py-1.5 w-full sm:w-52 text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-700/40"
             />
+            {rxQuery && (
+              <button
+                type="button"
+                onClick={() => setRxQuery('')}
+                aria-label="Svuota filtro Ricevitori"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
 
           <div
             role="group"
             aria-label="Filtro stato incroci"
-            className="flex items-center gap-0.5 p-0.5 bg-slate-100 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md"
+            className="flex items-center gap-0.5 p-0.5 bg-slate-100 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md overflow-x-auto max-w-full"
           >
             {(
               [
@@ -307,12 +483,12 @@ export function RoutingMatrix({
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={() => setShowSignals((v) => !v)}
             aria-pressed={showSignals}
-            title="Mostra indicatori di presenza segnale audio sui canali attivi"
+            title="Mostra indicatori di presenza segnale audio (dBFS reali quando disponibili)"
             className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
               showSignals
                 ? 'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
@@ -326,9 +502,9 @@ export function RoutingMatrix({
             type="button"
             onClick={() => setDiagonalMode((v) => !v)}
             aria-pressed={diagonalMode}
-            title="Connette fino a 4 canali consecutivi in diagonale (1→1, 2→2...)"
+            title="Connette o rimuove fino a 4 canali consecutivi in diagonale (o tieni premuto Shift)"
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 ${
-              diagonalMode
+              effectiveDiagonal
                 ? 'bg-cyan-800 text-white border-cyan-800 dark:bg-cyan-500 dark:text-slate-950 dark:border-cyan-500'
                 : 'bg-white dark:bg-[#0D1117] text-slate-700 dark:text-slate-300 border-slate-200 dark:border-[#2B3340] hover:bg-slate-50 dark:hover:bg-[#1C222B]'
             }`}
@@ -386,10 +562,11 @@ export function RoutingMatrix({
 
       {/* Main Crosspoint Matrix Table */}
       <div
-        className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-[#2B3340] rounded-lg overflow-auto max-h-[calc(100vh-320px)]"
+        className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-[#2B3340] rounded-lg overflow-auto max-h-[calc(100vh-340px)]"
         onMouseLeave={() => {
           setHoveredTxKey(null);
           setHoveredRxKey(null);
+          setHoveredCell(null);
         }}
       >
         <table className="border-collapse text-[12px] min-w-max">
@@ -398,12 +575,12 @@ export function RoutingMatrix({
             <tr>
               <th
                 rowSpan={2}
-                className="sticky left-0 z-30 bg-slate-50 dark:bg-[#131820] border-b border-r border-slate-200 dark:border-[#2B3340] p-3 text-left align-bottom min-w-[235px]"
+                className="sticky left-0 z-30 bg-slate-50 dark:bg-[#131820] border-b border-r border-slate-200 dark:border-[#2B3340] p-2.5 sm:p-3 text-left align-bottom min-w-[168px] sm:min-w-[235px]"
               >
                 <div className="text-[11px] font-semibold tracking-tight text-slate-500 dark:text-slate-400">
-                  Dante Receivers (Rx) ↓ / Transmitters (Tx) →
+                  Ricevitori (Rx) ↓ / Trasmettitori (Tx) →
                 </div>
-                <div className="mt-1 text-[11px] text-slate-400 dark:text-slate-500 font-normal">
+                <div className="mt-1 text-[10.5px] sm:text-[11px] text-slate-400 dark:text-slate-500 font-normal">
                   Clicca su un incrocio per connettere o rimuovere
                 </div>
               </th>
@@ -413,7 +590,10 @@ export function RoutingMatrix({
                 const colSpan = !isExp
                   ? 1
                   : q && !dev.name.toLowerCase().includes(q)
-                    ? Math.max(1, dev.txChannels.filter((c) => c.label.toLowerCase().includes(q)).length)
+                    ? Math.max(
+                        1,
+                        dev.txChannels.filter((c) => c.label.toLowerCase().includes(q)).length
+                      )
                     : dev.txChannels.length;
                 return (
                   <th
@@ -461,7 +641,10 @@ export function RoutingMatrix({
                   return (
                     <th
                       key={col.key}
-                      onMouseEnter={() => setHoveredTxKey(col.key)}
+                      onMouseEnter={() => {
+                        setHoveredTxKey(col.key);
+                        setHoveredCell(null);
+                      }}
                       className={`border-b border-r border-slate-200 dark:border-[#2B3340] w-[36px] h-[126px] p-0 align-bottom transition-colors ${
                         isHoveredCol
                           ? 'bg-cyan-50 dark:bg-cyan-950/40'
@@ -484,10 +667,15 @@ export function RoutingMatrix({
                     </th>
                   );
                 }
+
+                const txDotLevel = classifySignalDot(col.signalDb, col.isActive);
                 return (
                   <th
                     key={col.key}
-                    onMouseEnter={() => setHoveredTxKey(col.key)}
+                    onMouseEnter={() => {
+                      setHoveredTxKey(col.key);
+                      setHoveredCell(null);
+                    }}
                     className={`border-b border-r border-slate-200 dark:border-[#2B3340] w-[28px] h-[126px] p-0 align-bottom transition-colors ${
                       isHoveredCol
                         ? 'bg-cyan-50 dark:bg-cyan-950/40'
@@ -497,12 +685,18 @@ export function RoutingMatrix({
                     }`}
                   >
                     <div
-                      title={`${col.device.name} · Ch ${col.channelId}: ${col.label}${col.isMulticast ? ' (Multicast)' : ''}`}
+                      title={`${col.device.name} · Ch ${col.channelId}: ${col.label}${col.isMulticast ? ' (Multicast)' : ''}${col.signalDb !== undefined ? ` · ${col.signalDb.toFixed(1)} dBFS` : ''}`}
                       className="w-full h-full flex flex-col items-center justify-end pb-1.5 gap-1"
                     >
-                      <span className="matrix-col-header font-mono text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap max-h-[96px] overflow-hidden text-ellipsis">
+                      <span className="matrix-col-header font-mono text-[11px] font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap max-h-[84px] overflow-hidden text-ellipsis">
                         {col.label}
                       </span>
+                      {showSignals && (
+                        <span
+                          aria-hidden="true"
+                          className={`w-1.5 h-1.5 rounded-full shrink-0 ${SIGNAL_DOT_CLASSES[txDotLevel]}`}
+                        />
+                      )}
                       <span className="font-mono text-[9px] text-slate-400 tabular-nums">
                         {col.isMulticast ? 'M' : String(col.channelId).padStart(2, '0')}
                       </span>
@@ -516,7 +710,12 @@ export function RoutingMatrix({
           <tbody>
             {rxDevices.map((rxDev) => {
               const isRxExpanded = Boolean(expandedRx[rxDev.id]);
-              const rxRows = isRxExpanded ? rxDev.rxChannels : [];
+              const qRx = rxQuery.trim().toLowerCase();
+              const rxRows = !isRxExpanded
+                ? []
+                : qRx && !rxDev.name.toLowerCase().includes(qRx)
+                  ? rxDev.rxChannels.filter((c) => c.label.toLowerCase().includes(qRx))
+                  : rxDev.rxChannels;
               const rxDevSubCount = rxDev.subscriptions.length;
 
               return (
@@ -531,13 +730,16 @@ export function RoutingMatrix({
                   hoveredRxKey={hoveredRxKey}
                   setHoveredTxKey={setHoveredTxKey}
                   setHoveredRxKey={setHoveredRxKey}
+                  setHoveredCell={setHoveredCell}
                   toggleRxDev={toggleRxDev}
                   onOpenDeviceView={onOpenDeviceView}
                   onClearAllDeviceRx={onClearAllDeviceRx}
                   onToggleRoute={onToggleRoute}
                   subLookup={subLookup}
+                  routeStates={routeStates}
                   pairSummary={pairSummary}
-                  diagonalMode={diagonalMode}
+                  diagonalPreviewSet={diagonalPreviewSet}
+                  effectiveDiagonal={effectiveDiagonal}
                   showSignals={showSignals}
                   cellMatchesFilter={cellMatchesFilter}
                 />
@@ -551,6 +753,83 @@ export function RoutingMatrix({
             Nessun dispositivo corrisponde al filtro corrente. Prova a rimuovere il testo di ricerca.
           </div>
         ) : null}
+      </div>
+
+      {/* Live Crosshair Status Readout Strip */}
+      <div
+        aria-live="polite"
+        className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 rounded-md border border-slate-200 dark:border-[#2B3340] bg-white dark:bg-[#161B22] text-[12px] min-h-[36px]"
+      >
+        {hoveredCell ? (
+          <>
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="font-mono text-slate-900 dark:text-slate-100 font-medium truncate">
+                {hoveredCell.txLabel}
+                <span className="text-slate-400 font-normal">@{hoveredCell.txDevice.name}</span>
+              </span>
+              <ArrowRight className="w-3.5 h-3.5 text-cyan-700 dark:text-cyan-400 shrink-0" />
+              <span className="font-mono text-slate-900 dark:text-slate-100 font-medium truncate">
+                {hoveredCell.rxLabel}
+                <span className="text-slate-400 font-normal">@{hoveredCell.rxDevice.name}</span>
+              </span>
+              <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                {hoveredCell.txDevice.sampleRate / 1000} kHz →{' '}
+                {hoveredCell.rxDevice.sampleRate / 1000} kHz
+              </span>
+              {hoveredCell.txDevice.sampleRate !== hoveredCell.rxDevice.sampleRate && (
+                <span className="inline-flex items-center gap-1 text-[11px] font-medium text-amber-700 dark:text-amber-400">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  Mismatch
+                </span>
+              )}
+              {(hoveredCell.txSignalDb !== undefined || hoveredCell.rxSignalDb !== undefined) && (
+                <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                  (
+                  {hoveredCell.txSignalDb !== undefined
+                    ? `Tx ${hoveredCell.txSignalDb.toFixed(1)}`
+                    : ''}
+                  {hoveredCell.txSignalDb !== undefined && hoveredCell.rxSignalDb !== undefined
+                    ? ' / '
+                    : ''}
+                  {hoveredCell.rxSignalDb !== undefined
+                    ? `Rx ${hoveredCell.rxSignalDb.toFixed(1)}`
+                    : ''}{' '}
+                  dBFS)
+                </span>
+              )}
+            </div>
+            <span className="text-[11.5px] font-medium text-slate-600 dark:text-slate-300 shrink-0">
+              {hoveredCell.txDevice.id === hoveredCell.rxDevice.id
+                ? 'Stesso dispositivo (loopback interno disabilitato)'
+                : hoveredCell.rxDevice.security.locked
+                  ? 'Ricevitore bloccato (Device Lock)'
+                  : hoveredSyncState?.status === 'pending'
+                    ? 'Invio pacchetto UDP ARC…'
+                    : hoveredSyncState &&
+                        (hoveredSyncState.status === 'nack' ||
+                          hoveredSyncState.status === 'timeout' ||
+                          hoveredSyncState.status === 'error')
+                      ? hoveredSyncState.detail
+                      : hoveredResolved
+                        ? `${hoveredResolved.detail} · Clicca per scollegare`
+                        : effectiveDiagonal
+                          ? `Anteprima diagonale (${diagonalPreviewSet.size} ch) · Clicca per connettere`
+                          : 'Clicca per connettere · Shift+Click per diagonale'}
+            </span>
+          </>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-3 w-full text-slate-500 dark:text-slate-400">
+            <span>
+              Passa il mouse su un incrocio per ispezionare sorgente, destinazione, sample rate e
+              stato UDP.
+            </span>
+            <span className="font-mono text-[11px] tabular-nums">
+              {devices.length} {devices.length === 1 ? 'dispositivo' : 'dispositivi'} ·{' '}
+              {resolvedSubscriptions.length}{' '}
+              {resolvedSubscriptions.length === 1 ? 'connessione attiva' : 'connessioni attive'}
+            </span>
+          </div>
+        )}
       </div>
 
       {/* Unboxed Matrix Legend */}
@@ -572,23 +851,23 @@ export function RoutingMatrix({
             <span className="w-4 h-4 inline-flex items-center justify-center rounded-sm bg-amber-600 text-white">
               <AlertTriangle className="w-3 h-3" />
             </span>
-            Sample rate mismatch / Irrisolto
+            Mismatch / Timeout / Irrisolto
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="w-4 h-4 inline-flex items-center justify-center rounded-sm bg-red-700 text-white">
               <X className="w-3 h-3" strokeWidth={2.5} />
             </span>
-            Limite flussi superato
+            Errore / Limite flussi
           </span>
           <span className="inline-flex items-center gap-1.5">
             <Lock className="w-3.5 h-3.5 text-slate-500" />
-            Dispositivo bloccato (sola lettura)
+            Bloccato
           </span>
         </div>
         <span className="text-[11px] font-mono tabular-nums text-slate-500">
-          {diagonalMode
-            ? 'Modalità Patch Diagonale attiva: 1 click collega fino a 4 canali consecutivi'
-            : 'Suggerimento: usa "Patch Diagonale" per collegare rapidamente bus stereo/multicanale'}
+          {effectiveDiagonal
+            ? 'Patch Diagonale attivo: 1 click collega/rimuove fino a 4 canali consecutivi'
+            : 'Suggerimento: premi "/" per filtrare Tx · Shift+Click per Patch Diagonale'}
         </span>
       </div>
     </div>
@@ -602,19 +881,31 @@ interface FragmentRowsProps {
   rxRows: DanteDevice['rxChannels'];
   txColumns: Array<
     | { kind: 'device'; device: DanteDevice; key: string }
-    | { kind: 'channel'; device: DanteDevice; channelId: number; label: string; isMulticast: boolean; key: string }
+    | {
+        kind: 'channel';
+        device: DanteDevice;
+        channelId: number;
+        label: string;
+        signalDb?: number;
+        isMulticast: boolean;
+        isActive: boolean;
+        key: string;
+      }
   >;
   hoveredTxKey: string | null;
   hoveredRxKey: string | null;
   setHoveredTxKey: (k: string | null) => void;
   setHoveredRxKey: (k: string | null) => void;
+  setHoveredCell: (cell: HoveredCell | null) => void;
   toggleRxDev: (id: string) => void;
   onOpenDeviceView: RoutingMatrixProps['onOpenDeviceView'];
   onClearAllDeviceRx: RoutingMatrixProps['onClearAllDeviceRx'];
   onToggleRoute: RoutingMatrixProps['onToggleRoute'];
   subLookup: Map<string, ResolvedSubscription>;
+  routeStates: Record<string, CrosspointSyncState>;
   pairSummary: Map<string, { total: number; multicast: number; issues: number }>;
-  diagonalMode: boolean;
+  diagonalPreviewSet: Set<string>;
+  effectiveDiagonal: boolean;
   showSignals: boolean;
   cellMatchesFilter: (sub: ResolvedSubscription | undefined) => boolean;
 }
@@ -629,17 +920,21 @@ function FragmentRows({
   hoveredRxKey,
   setHoveredTxKey,
   setHoveredRxKey,
+  setHoveredCell,
   toggleRxDev,
   onOpenDeviceView,
   onClearAllDeviceRx,
   onToggleRoute,
   subLookup,
+  routeStates,
   pairSummary,
-  diagonalMode,
+  diagonalPreviewSet,
+  effectiveDiagonal,
   showSignals,
   cellMatchesFilter,
 }: FragmentRowsProps) {
   const [confirmClear, setConfirmClear] = useState(false);
+
   return (
     <>
       {/* Receiver Device Header Row */}
@@ -670,8 +965,10 @@ function FragmentRows({
               <span className="font-mono text-[10px] text-slate-500 tabular-nums">
                 {rxDevSubCount}/{rxDev.rxChannels.length}
               </span>
-              {isRxExpanded && rxDevSubCount > 0 && !rxDev.security.locked && (
-                confirmClear ? (
+              {isRxExpanded &&
+                rxDevSubCount > 0 &&
+                !rxDev.security.locked &&
+                (confirmClear ? (
                   <button
                     type="button"
                     onClick={() => {
@@ -693,8 +990,7 @@ function FragmentRows({
                   >
                     Pulisci
                   </button>
-                )
-              )}
+                ))}
               <button
                 type="button"
                 onClick={() => onOpenDeviceView(rxDev.id, 'receive')}
@@ -717,6 +1013,7 @@ function FragmentRows({
               onMouseEnter={() => {
                 setHoveredTxKey(col.key);
                 setHoveredRxKey(`rxd:${rxDev.id}`);
+                setHoveredCell(null);
               }}
               className={`border-b border-r border-slate-200 dark:border-[#2B3340] h-[28px] text-center font-mono text-[10px] tabular-nums ${
                 isHoverCol ? 'bg-cyan-50/70 dark:bg-cyan-950/30' : ''
@@ -746,13 +1043,18 @@ function FragmentRows({
         const rxRowKey = `rxc:${rxDev.id}:${rxCh.id}`;
         const isHoveredRow = hoveredRxKey === rxRowKey;
         const activeSub = rxDev.subscriptions.find((s) => s.rxChannelId === rxCh.id);
+        const rxDotLevel = classifySignalDot(rxCh.signalDb, Boolean(activeSub));
+        const rowSyncState = routeStates[`${rxDev.id}:${rxCh.id}`];
 
         return (
           <tr key={rxRowKey} className="h-[26px]">
             <th
               scope="row"
-              onMouseEnter={() => setHoveredRxKey(rxRowKey)}
-              className={`sticky left-0 z-10 border-b border-r border-slate-200 dark:border-[#2B3340] pl-7 pr-2.5 py-0 text-left font-normal transition-colors ${
+              onMouseEnter={() => {
+                setHoveredRxKey(rxRowKey);
+                setHoveredCell(null);
+              }}
+              className={`sticky left-0 z-10 border-b border-r border-slate-200 dark:border-[#2B3340] pl-5 sm:pl-7 pr-2.5 py-0 text-left font-normal transition-colors ${
                 isHoveredRow
                   ? 'bg-cyan-50 dark:bg-cyan-950/40'
                   : 'bg-white dark:bg-[#161B22]'
@@ -763,11 +1065,14 @@ function FragmentRows({
                   {showSignals && (
                     <span
                       aria-hidden="true"
-                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${
-                        activeSub
-                          ? 'bg-emerald-600'
-                          : 'bg-slate-300 dark:bg-slate-700'
-                      }`}
+                      title={
+                        rxCh.signalDb !== undefined
+                          ? `${rxCh.signalDb.toFixed(1)} dBFS`
+                          : activeSub
+                            ? 'Sottoscrizione attiva'
+                            : 'Nessun segnale'
+                      }
+                      className={`w-1.5 h-1.5 rounded-full shrink-0 ${SIGNAL_DOT_CLASSES[rxDotLevel]}`}
                     />
                   )}
                   <span className="font-mono text-[10px] text-slate-400 tabular-nums w-4 text-right shrink-0">
@@ -780,7 +1085,7 @@ function FragmentRows({
                 {activeSub && (
                   <span
                     title={`Riceve da ${activeSub.txChannelLabel}@${activeSub.txDeviceName}`}
-                    className="font-mono text-[9px] text-slate-400 truncate max-w-[74px]"
+                    className="hidden sm:inline font-mono text-[9px] text-slate-400 truncate max-w-[74px]"
                   >
                     {activeSub.txChannelLabel}
                   </span>
@@ -798,6 +1103,7 @@ function FragmentRows({
                     onMouseEnter={() => {
                       setHoveredTxKey(col.key);
                       setHoveredRxKey(rxRowKey);
+                      setHoveredCell(null);
                     }}
                     className={`border-b border-r border-slate-200 dark:border-[#2B3340] text-center p-0 ${
                       isHoverCross
@@ -819,6 +1125,15 @@ function FragmentRows({
               const resolved = subLookup.get(lookupKey);
               const visibleByFilter = cellMatchesFilter(resolved);
               const isSelf = rxDev.id === col.device.id;
+              const isDiagPreview = diagonalPreviewSet.has(
+                `${rxDev.id}:${rxCh.id}:${col.device.id}:${col.channelId}`
+              );
+              const syncForThisCell =
+                rowSyncState &&
+                rowSyncState.txDeviceId === col.device.id &&
+                rowSyncState.txChannelId === col.channelId
+                  ? rowSyncState
+                  : undefined;
 
               return (
                 <td
@@ -826,33 +1141,79 @@ function FragmentRows({
                   onMouseEnter={() => {
                     setHoveredTxKey(col.key);
                     setHoveredRxKey(rxRowKey);
+                    setHoveredCell({
+                      txDevice: col.device,
+                      txChannelId: col.channelId,
+                      txLabel: col.label,
+                      txSignalDb: col.signalDb,
+                      rxDevice: rxDev,
+                      rxChannelId: rxCh.id,
+                      rxLabel: rxCh.label,
+                      rxSignalDb: rxCh.signalDb,
+                    });
                   }}
                   className={`border-b border-r border-slate-200 dark:border-[#2B3340] p-0 text-center transition-colors ${
                     isSelf
                       ? 'bg-slate-100/80 dark:bg-[#12161C]'
-                      : isHoverCross
-                        ? 'bg-cyan-50/75 dark:bg-cyan-950/35'
-                        : 'bg-white dark:bg-[#161B22]'
+                      : isDiagPreview
+                        ? 'bg-cyan-100/80 dark:bg-cyan-900/45'
+                        : isHoverCross
+                          ? 'bg-cyan-50/75 dark:bg-cyan-950/35'
+                          : 'bg-white dark:bg-[#161B22]'
                   }`}
                 >
                   <button
                     type="button"
                     disabled={isSelf}
-                    onClick={() => onToggleRoute(col.device, col.channelId, rxDev, rxCh.id, diagonalMode)}
+                    onClick={(e) =>
+                      onToggleRoute(
+                        col.device,
+                        col.channelId,
+                        rxDev,
+                        rxCh.id,
+                        effectiveDiagonal || e.shiftKey
+                      )
+                    }
+                    aria-pressed={Boolean(resolved)}
                     aria-label={`${resolved ? 'Rimuovi connessione' : 'Connetti'} ${col.label}@${col.device.name} verso ${rxCh.label}@${rxDev.name}`}
                     title={
                       isSelf
                         ? 'Loopback interno non instradabile via rete'
-                        : resolved
-                          ? `${resolved.detail} (clicca per scollegare)`
-                          : `${col.label}@${col.device.name} → ${rxCh.label}@${rxDev.name}${diagonalMode ? ' [Diagonale]' : ''}`
+                        : syncForThisCell?.status === 'pending'
+                          ? syncForThisCell.detail
+                          : syncForThisCell &&
+                              (syncForThisCell.status === 'nack' ||
+                                syncForThisCell.status === 'timeout' ||
+                                syncForThisCell.status === 'error')
+                            ? `${syncForThisCell.detail} (clicca per riprovare)`
+                            : resolved
+                              ? `${resolved.detail} (clicca per scollegare)`
+                              : `${col.label}@${col.device.name} → ${rxCh.label}@${rxDev.name}${effectiveDiagonal ? ' [Diagonale]' : ''}`
                     }
-                    className={`w-[28px] h-[25px] flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-600 ${
-                      isSelf ? 'cursor-not-allowed opacity-30' : 'cursor-pointer hover:bg-cyan-100/60 dark:hover:bg-cyan-900/40'
+                    className={`relative w-[28px] h-[25px] flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-600 ${
+                      isDiagPreview ? 'ring-1 ring-inset ring-cyan-600/80 dark:ring-cyan-400/80' : ''
+                    } ${
+                      isSelf
+                        ? 'cursor-not-allowed opacity-30'
+                        : 'cursor-pointer hover:bg-cyan-100/60 dark:hover:bg-cyan-900/40'
                     }`}
                   >
-                    {resolved && visibleByFilter ? (
-                      <CrosspointMarker status={resolved.status} />
+                    {syncForThisCell?.status === 'pending' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin text-cyan-700 dark:text-cyan-400" />
+                    ) : syncForThisCell?.status === 'nack' ||
+                      syncForThisCell?.status === 'error' ? (
+                      <span className="w-[18px] h-[18px] rounded-[3px] bg-red-700 text-white inline-flex items-center justify-center">
+                        <X className="w-3 h-3" strokeWidth={3} />
+                      </span>
+                    ) : resolved && visibleByFilter ? (
+                      <CrosspointMarker
+                        status={
+                          syncForThisCell?.status === 'timeout'
+                            ? 'sample_rate_mismatch'
+                            : resolved.status
+                        }
+                        acked={syncForThisCell?.status === 'ack'}
+                      />
                     ) : null}
                   </button>
                 </td>
@@ -865,17 +1226,28 @@ function FragmentRows({
   );
 }
 
-function CrosspointMarker({ status }: { status: ResolvedSubscription['status'] }) {
+function CrosspointMarker({
+  status,
+  acked = false,
+}: {
+  status: ResolvedSubscription['status'];
+  acked?: boolean;
+}) {
+  const ring = acked ? 'ring-2 ring-emerald-400/80 dark:ring-emerald-300/70' : '';
   if (status === 'connected') {
     return (
-      <span className="w-[18px] h-[18px] rounded-[3px] bg-emerald-700 text-white inline-flex items-center justify-center">
+      <span
+        className={`w-[18px] h-[18px] rounded-[3px] bg-emerald-700 text-white inline-flex items-center justify-center ${ring}`}
+      >
         <Check className="w-3 h-3" strokeWidth={3} />
       </span>
     );
   }
   if (status === 'multicast') {
     return (
-      <span className="w-[18px] h-[18px] rounded-[3px] bg-sky-700 text-white inline-flex items-center justify-center font-mono text-[10px] font-semibold">
+      <span
+        className={`w-[18px] h-[18px] rounded-[3px] bg-sky-700 text-white inline-flex items-center justify-center font-mono text-[10px] font-semibold ${ring}`}
+      >
         M
       </span>
     );

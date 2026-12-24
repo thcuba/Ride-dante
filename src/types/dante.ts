@@ -9,6 +9,7 @@ export type AppTab =
   | 'clock'
   | 'device_info'
   | 'network_status'
+  | 'discovery'
   | 'vsoundcard'
   | 'events'
   | 'linux_host';
@@ -106,7 +107,7 @@ export interface DanteDevice {
   // Real LAN UDP sync metadata (present when discovered/probed on a real network)
   lastSyncAt?: string;
   lastSyncStatus?: 'ack' | 'timeout' | 'error' | 'nack';
-  discoveredVia?: 'avahi' | 'mdns-raw' | 'udp-ip' | 'manual';
+  discoveredVia?: 'avahi' | 'mdns-raw' | 'subnet-arc' | 'udp-ip' | 'manual';
 }
 
 export type ClockRole = 'Leader' | 'Follower' | 'External' | 'Sync Error';
@@ -186,3 +187,12 @@ export interface SavedPresetRecord {
   subscriptionCount: number;
   xml: string;
 }
+
+export interface CrosspointSyncState {
+  status: 'pending' | 'ack' | 'nack' | 'timeout' | 'error';
+  detail: string;
+  txDeviceId?: string;
+  txChannelId?: number;
+  updatedAt: string;
+}
+

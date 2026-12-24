@@ -1,0 +1,16 @@
+# /etc/linuxptp/aes67.cfg — Configurazione PTPv2 IEEE 1588-2008 per AES67 / Dante
+# Generato da Dante Control Linux
+
+[global]
+domainNumber           __PTP_DOMAIN__
+priority1              128
+priority2              128
+logAnnounceInterval    0
+logSyncInterval        -3
+logMinDelayReqInterval -3
+announceReceiptTimeout 3
+transportSpecific      0x0
+network_transport      UDPv4
+time_stamping          software
+dscp_event             46
+dscp_general           34
