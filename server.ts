@@ -561,6 +561,8 @@ async function interrogateDanteDevice(
     uptimeHours: telemetry?.uptimeHours ?? 0,
     temperatureC: telemetry?.temperatureC ?? 0,
     latencyHistogram: telemetry?.latencyHistogram ?? [0, 0, 0, 0, 0, 0],
+    arcPort: port,
+    conmonPort,
     lastSyncAt: nowIso,
     lastSyncStatus: 'ack',
     discoveredVia,

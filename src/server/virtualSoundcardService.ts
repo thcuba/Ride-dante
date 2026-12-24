@@ -5,9 +5,12 @@
 
 import dgram from 'dgram';
 import fs from 'fs';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import {
   canInspectProcModules,
   commandExistsOnPlatform,
+  isWindowsPlatform,
 } from './platform.ts';
 import {
   AES67_ALLOWED_ENCODINGS,
@@ -15,7 +18,11 @@ import {
   AES67_ALLOWED_SAMPLE_RATES,
   AES67_SAP_MULTICAST_ADDR,
   AES67_SAP_PORT,
+  ASIO_ALLOWED_BRIDGE_MODES,
+  ASIO_ALLOWED_BUFFER_SIZES,
+  ASIO_ALLOWED_FORMATS,
   bytesPerSample,
+  createDefaultAsioConfig,
   createDefaultVirtualSoundcardConfig,
   decodeRtpAudioPacket,
   decodeSapAnnouncementPacket,
@@ -27,6 +34,7 @@ import {
   hashStringToMsgId,
   isAllowedAes67StreamIp,
   isValidAes67SessionName,
+  isValidAsioDriverName,
   isValidRtpPort,
   measurePcmPayloadLevels,
   rtpSequenceDelta,
@@ -37,6 +45,11 @@ import {
   type Aes67PacketTimeMs,
   type Aes67SampleRate,
   type Aes67SignalSource,
+  type AsioBufferSize,
+  type AsioClockSource,
+  type AsioConfig,
+  type AsioHostBridgeMode,
+  type AsioSampleFormat,
   type ChannelLevelMeter,
   type DiscoveredAes67Stream,
   type LinuxAudioToolsStatus,
@@ -124,19 +137,51 @@ async function hasBinary(name: string): Promise<boolean> {
   return commandExistsOnPlatform(name, 1200);
 }
 
+const execFileAsync = promisify(execFile);
+
+const WINEASIO_KNOWN_PATHS = [
+  '/usr/lib/x86_64-linux-gnu/wine/x86_64-windows/wineasio64.dll',
+  '/usr/lib/wine/x86_64-windows/wineasio64.dll',
+  '/usr/lib/x86_64-linux-gnu/wine/wineasio.dll.so',
+  '/usr/lib/i386-linux-gnu/wine/i386-windows/wineasio32.dll',
+  '/usr/share/wineasio/wineasio64.dll',
+];
+
+async function detectWindowsAsioDrivers(): Promise<string[]> {
+  if (!isWindowsPlatform()) return [];
+  try {
+    const { stdout } = await execFileAsync('reg', ['query', 'HKLM\\SOFTWARE\\ASIO'], {
+      timeout: 1500,
+    });
+    const prefix = 'HKEY_LOCAL_MACHINE\\SOFTWARE\\ASIO\\';
+    return stdout
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line.toUpperCase().startsWith(prefix.toUpperCase()))
+      .map((line) => line.slice(prefix.length).trim())
+      .filter((name) => name.length > 0 && name.length <= 80);
+  } catch {
+    return [];
+  }
+}
+
 export async function detectLinuxAudioTools(): Promise<LinuxAudioToolsStatus> {
   if (cachedTools && Date.now() - cachedTools.at < 10_000) {
     return cachedTools.data;
   }
-  const [pipewire, pwCli, pactl, jackd, aplay, arecord, ptp4l] = await Promise.all([
-    hasBinary('pipewire'),
-    hasBinary('pw-cli'),
-    hasBinary('pactl'),
-    hasBinary('jackd'),
-    hasBinary('aplay'),
-    hasBinary('arecord'),
-    hasBinary('ptp4l'),
-  ]);
+  const [pipewire, pwCli, pwJack, pactl, jackd, aplay, arecord, ptp4l, wine, windowsAsioDrivers] =
+    await Promise.all([
+      hasBinary('pipewire'),
+      hasBinary('pw-cli'),
+      hasBinary('pw-jack'),
+      hasBinary('pactl'),
+      hasBinary('jackd'),
+      hasBinary('aplay'),
+      hasBinary('arecord'),
+      hasBinary('ptp4l'),
+      hasBinary('wine'),
+      detectWindowsAsioDrivers(),
+    ]);
   let sndAloopLoaded = false;
   let ravennaLkmLoaded = false;
   if (canInspectProcModules()) {
@@ -148,16 +193,22 @@ export async function detectLinuxAudioTools(): Promise<LinuxAudioToolsStatus> {
       // /proc/modules may be restricted in sandbox containers
     }
   }
+  const wineasioInstalled =
+    !isWindowsPlatform() && WINEASIO_KNOWN_PATHS.some((p) => fs.existsSync(p));
   const data: LinuxAudioToolsStatus = {
     pipewire,
     pwCli,
+    pwJack,
     pactl,
     jackd,
     aplay,
     arecord,
     ptp4l,
+    wine,
+    wineasioInstalled,
     sndAloopLoaded,
     ravennaLkmLoaded,
+    windowsAsioDrivers,
   };
   cachedTools = { at: Date.now(), data };
   return data;
@@ -319,6 +370,56 @@ export function validateVirtualSoundcardConfig(raw: unknown): {
     });
   }
 
+  // Optional ASIO compatibility profile
+  let asio: AsioConfig = createDefaultAsioConfig(rxChannels, txChannels);
+  if (input.asio && typeof input.asio === 'object') {
+    const rawAsio = input.asio as Record<string, unknown>;
+    const driverName = String(rawAsio.driverName ?? asio.driverName).trim();
+    if (!isValidAsioDriverName(driverName)) {
+      return { ok: false, error: 'Nome driver ASIO non valido (1-31 caratteri sicuri).' };
+    }
+    const bufferSizeSamples = Number(rawAsio.bufferSizeSamples ?? asio.bufferSizeSamples) as AsioBufferSize;
+    if (!ASIO_ALLOWED_BUFFER_SIZES.includes(bufferSizeSamples)) {
+      return {
+        ok: false,
+        error: 'Buffer size ASIO non valido (ammessi 32, 64, 128, 256, 512, 1024, 2048 campioni).',
+      };
+    }
+    const sampleFormat = String(rawAsio.sampleFormat ?? asio.sampleFormat) as AsioSampleFormat;
+    if (!ASIO_ALLOWED_FORMATS.includes(sampleFormat)) {
+      return { ok: false, error: 'Formato sample ASIO non valido.' };
+    }
+    const bridgeMode = String(rawAsio.bridgeMode ?? asio.bridgeMode) as AsioHostBridgeMode;
+    if (!ASIO_ALLOWED_BRIDGE_MODES.includes(bridgeMode)) {
+      return { ok: false, error: 'Modalità bridge ASIO non valida.' };
+    }
+    const clockSource = (
+      rawAsio.clockSource === 'internal_asio' ? 'internal_asio' : 'ptp_aes67'
+    ) as AsioClockSource;
+    const inputChannels = Math.round(Number(rawAsio.inputChannels ?? rxChannels));
+    const outputChannels = Math.round(Number(rawAsio.outputChannels ?? txChannels));
+    if (
+      !Number.isInteger(inputChannels) ||
+      inputChannels < 2 ||
+      inputChannels > 32 ||
+      !Number.isInteger(outputChannels) ||
+      outputChannels < 2 ||
+      outputChannels > 32
+    ) {
+      return { ok: false, error: 'Numero canali ASIO In/Out non valido (2-32).' };
+    }
+    asio = {
+      enabled: rawAsio.enabled !== false,
+      driverName,
+      bufferSizeSamples,
+      sampleFormat,
+      bridgeMode,
+      clockSource,
+      inputChannels,
+      outputChannels,
+    };
+  }
+
   return {
     ok: true,
     config: {
@@ -337,6 +438,7 @@ export function validateVirtualSoundcardConfig(raw: unknown): {
       danteConmonPort,
       txStreams,
       rxStreams,
+      asio,
     },
   };
 }

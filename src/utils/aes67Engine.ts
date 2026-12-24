@@ -20,6 +20,41 @@ export const AES67_SAP_PORT = 9875;
 export const AES67_DEFAULT_RTP_PORT = 5004;
 export const AES67_DEFAULT_MULTICAST_PREFIX = '239.69.1';
 
+export type AsioBufferSize = 32 | 64 | 128 | 256 | 512 | 1024 | 2048;
+export type AsioSampleFormat = 'ASIOSTInt32LSB' | 'ASIOSTInt24LSB' | 'ASIOSTFloat32LSB';
+export type AsioHostBridgeMode = 'wineasio_pipewire' | 'flexasio_wasapi' | 'native_dante_vs';
+export type AsioClockSource = 'ptp_aes67' | 'internal_asio';
+
+export const ASIO_ALLOWED_BUFFER_SIZES: readonly AsioBufferSize[] = [32, 64, 128, 256, 512, 1024, 2048];
+export const ASIO_ALLOWED_FORMATS: readonly AsioSampleFormat[] = [
+  'ASIOSTInt32LSB',
+  'ASIOSTInt24LSB',
+  'ASIOSTFloat32LSB',
+];
+export const ASIO_ALLOWED_BRIDGE_MODES: readonly AsioHostBridgeMode[] = [
+  'wineasio_pipewire',
+  'flexasio_wasapi',
+  'native_dante_vs',
+];
+
+export interface AsioConfig {
+  enabled: boolean;
+  driverName: string;
+  bufferSizeSamples: AsioBufferSize;
+  sampleFormat: AsioSampleFormat;
+  bridgeMode: AsioHostBridgeMode;
+  clockSource: AsioClockSource;
+  inputChannels: number;
+  outputChannels: number;
+}
+
+export interface AsioLatencyEstimate {
+  oneWayBufferMs: number;
+  roundTripBufferMs: number;
+  aes67NetworkMs: number;
+  totalRoundTripMs: number;
+}
+
 export interface RtpHeader {
   version: number;
   padding: boolean;
@@ -115,6 +150,7 @@ export interface VirtualSoundcardConfig {
   danteConmonPort: number;
   txStreams: VirtualTxStreamConfig[];
   rxStreams: VirtualRxStreamConfig[];
+  asio?: AsioConfig;
 }
 
 export interface VirtualStreamStats {
@@ -158,13 +194,17 @@ export interface DiscoveredAes67Stream {
 export interface LinuxAudioToolsStatus {
   pipewire: boolean;
   pwCli: boolean;
+  pwJack: boolean;
   pactl: boolean;
   jackd: boolean;
   aplay: boolean;
   arecord: boolean;
   ptp4l: boolean;
+  wine: boolean;
+  wineasioInstalled: boolean;
   sndAloopLoaded: boolean;
   ravennaLkmLoaded: boolean;
+  windowsAsioDrivers: string[];
 }
 
 const textEncoder = new TextEncoder();
@@ -789,5 +829,167 @@ export function createDefaultVirtualSoundcardConfig(
       },
     ],
     rxStreams: [],
+    asio: createDefaultAsioConfig(8, 8),
   };
 }
+
+export function createDefaultAsioConfig(inputChannels = 8, outputChannels = 8): AsioConfig {
+  return {
+    enabled: true,
+    driverName: 'DanteVSC-ASIO',
+    bufferSizeSamples: 128,
+    sampleFormat: 'ASIOSTInt24LSB',
+    bridgeMode: 'wineasio_pipewire',
+    clockSource: 'ptp_aes67',
+    inputChannels: Math.max(2, Math.min(32, Math.round(inputChannels))),
+    outputChannels: Math.max(2, Math.min(32, Math.round(outputChannels))),
+  };
+}
+
+export function isValidAsioDriverName(name: string): boolean {
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  if (trimmed.length === 0 || trimmed.length > 31) return false;
+  return /^[a-zA-Z0-9._\- ]+$/.test(trimmed);
+}
+
+/**
+ * Calculates accurate ASIO buffer + AES67 packetization round-trip latency in milliseconds.
+ */
+export function calculateAsioLatency(
+  sampleRate: Aes67SampleRate,
+  bufferSizeSamples: AsioBufferSize,
+  packetTimeMs: Aes67PacketTimeMs
+): AsioLatencyEstimate {
+  const oneWay = (bufferSizeSamples / sampleRate) * 1000;
+  const roundTripBuffer = oneWay * 2;
+  const totalRoundTrip = roundTripBuffer + packetTimeMs;
+  return {
+    oneWayBufferMs: Number(oneWay.toFixed(2)),
+    roundTripBufferMs: Number(roundTripBuffer.toFixed(2)),
+    aes67NetworkMs: Number(packetTimeMs.toFixed(2)),
+    totalRoundTripMs: Number(totalRoundTrip.toFixed(2)),
+  };
+}
+
+function resolveAsio(config: VirtualSoundcardConfig): AsioConfig {
+  return config.asio ?? createDefaultAsioConfig(config.rxChannels, config.txChannels);
+}
+
+/**
+ * Generates a ready-to-run Linux script exposing the AES67 Virtual Soundcard to Windows DAWs/VSTs
+ * via PipeWire-JACK and WineASIO with matching sample rate and buffer quantum.
+ */
+export function generateWineAsioSetupScript(config: VirtualSoundcardConfig): string {
+  const asio = resolveAsio(config);
+  const safeDriver = isValidAsioDriverName(asio.driverName) ? asio.driverName.trim() : 'DanteVSC-ASIO';
+  const safeNode = isValidDanteLabel(config.deviceName) ? config.deviceName.trim() : 'Linux-AES67-VSC';
+  const latencyStr = `${asio.bufferSizeSamples}/${config.sampleRate}`;
+
+  return `#!/usr/bin/env bash
+# Setup WineASIO + PipeWire-JACK per "${safeNode}" (${safeDriver})
+# Sample Rate: ${config.sampleRate} Hz | Buffer ASIO: ${asio.bufferSizeSamples} campioni | Formato: ${asio.sampleFormat}
+set -euo pipefail
+
+# 1. Imposta il quantum PipeWire coerente con il buffer ASIO selezionato
+pw-metadata -n settings 0 clock.force-rate ${config.sampleRate}
+pw-metadata -n settings 0 clock.force-quantum ${asio.bufferSizeSamples}
+
+# 2. Configura numero canali e porte WineASIO
+export WINEASIO_NUMBER_INPUTS=${asio.inputChannels}
+export WINEASIO_NUMBER_OUTPUTS=${asio.outputChannels}
+export WINEASIO_PREFERRED_BUFFERSIZE=${asio.bufferSizeSamples}
+export WINEASIO_FIXED_BUFFERSIZE=1
+export WINEASIO_CONNECT_TO_HARDWARE=0
+export PIPEWIRE_LATENCY="${latencyStr}"
+
+# 3. Registra la DLL WineASIO nel prefisso Wine (se non ancora registrata)
+if [ -f /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/wineasio64.dll ]; then
+  wine64 regsvr32 /usr/lib/x86_64-linux-gnu/wine/x86_64-windows/wineasio64.dll || true
+elif [ -f /usr/lib/wine/x86_64-windows/wineasio64.dll ]; then
+  wine64 regsvr32 /usr/lib/wine/x86_64-windows/wineasio64.dll || true
+fi
+
+echo "Pronto: avvia la DAW Windows con:"
+echo "  PIPEWIRE_LATENCY=${latencyStr} pw-jack wine /percorso/alla/tua/DAW.exe"
+echo "Collega le porte WineASIO ai nodi aes67_vsoundcard_in / aes67_vsoundcard_out in qpwgraph o Carla."`;
+}
+
+/**
+ * Generates a valid FlexASIO.toml profile for Windows hosts bridging WASAPI Exclusive
+ * to the AES67 / Virtual Soundcard audio endpoints at the configured buffer size.
+ */
+export function generateFlexAsioTomlConfig(config: VirtualSoundcardConfig): string {
+  const asio = resolveAsio(config);
+  const safeNode = isValidDanteLabel(config.deviceName) ? config.deviceName.trim() : 'Linux-AES67-VSC';
+  const safeDriver = isValidAsioDriverName(asio.driverName) ? asio.driverName.trim() : 'DanteVSC-ASIO';
+  const suggestedLatency = (asio.bufferSizeSamples / config.sampleRate).toFixed(6);
+
+  return `# %USERPROFILE%\\FlexASIO.toml
+# Generato da Dante Control Linux — Profilo ASIO per "${safeNode}" (${safeDriver})
+# Richiede FlexASIO (https://github.com/dechamps/FlexASIO) su Windows
+
+backend = "Windows WASAPI"
+bufferSizeSamples = ${asio.bufferSizeSamples}
+
+[input]
+channels = ${asio.inputChannels}
+suggestedLatencySeconds = ${suggestedLatency}
+wasapiExclusiveMode = true
+wasapiAutoConvert = false
+
+[output]
+channels = ${asio.outputChannels}
+suggestedLatencySeconds = ${suggestedLatency}
+wasapiExclusiveMode = true
+wasapiAutoConvert = false`;
+}
+
+/**
+ * Generates a machine-readable ASIO <-> AES67 bridge profile JSON including exact wire
+ * parameters and calculated latency budget for native driver / companion bridges.
+ */
+export function generateAsioBridgeProfileJson(config: VirtualSoundcardConfig): string {
+  const asio = resolveAsio(config);
+  const latency = calculateAsioLatency(config.sampleRate, asio.bufferSizeSamples, config.packetTimeMs);
+  const profile = {
+    schemaVersion: 1,
+    asioDriver: {
+      name: isValidAsioDriverName(asio.driverName) ? asio.driverName.trim() : 'DanteVSC-ASIO',
+      enabled: asio.enabled,
+      bridgeMode: asio.bridgeMode,
+      sampleRateHz: config.sampleRate,
+      bufferSizeSamples: asio.bufferSizeSamples,
+      sampleFormat: asio.sampleFormat,
+      clockSource: asio.clockSource,
+      inputChannels: asio.inputChannels,
+      outputChannels: asio.outputChannels,
+      latencyEstimateMs: latency,
+    },
+    aes67Transport: {
+      deviceName: config.deviceName,
+      bindIp: config.bindIp,
+      interfaceName: sanitizeLinuxIface(config.interfaceName),
+      encoding: config.encoding,
+      packetTimeMs: config.packetTimeMs,
+      ptpDomain: config.ptpDomain,
+      sapMulticast: `${AES67_SAP_MULTICAST_ADDR}:${AES67_SAP_PORT}`,
+      txStreams: config.txStreams.map((s) => ({
+        name: s.name,
+        address: s.address,
+        port: s.port,
+        channels: s.channels,
+        payloadType: s.payloadType,
+      })),
+      rxStreams: config.rxStreams.map((s) => ({
+        name: s.name,
+        address: s.address,
+        port: s.port,
+        channels: s.channels,
+        payloadType: s.payloadType,
+      })),
+    },
+  };
+  return JSON.stringify(profile, null, 2);
+}
+

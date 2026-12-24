@@ -169,7 +169,11 @@ export default function App() {
           const res = await fetch('/api/dante/telemetry', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ ip: dev.primaryNet.ip, port: 8700, timeoutMs: 350 }),
+            body: JSON.stringify({
+              ip: dev.primaryNet.ip,
+              port: dev.conmonPort ?? 8700,
+              timeoutMs: 350,
+            }),
           });
           if (!res.ok) continue;
           const data = await res.json();
@@ -340,7 +344,8 @@ export default function App() {
       note: string;
       rttMs?: number;
     }> => {
-      const target = `${device.primaryNet.ip}:4440`;
+      const arcPort = device.arcPort ?? 4440;
+      const target = `${device.primaryNet.ip}:${arcPort}`;
       if (!liveUdpEnabled) {
         addPacket(createArcLogEntry(localFrame, target, 'TX'));
         return { status: 'offline', note: `UDP Live OFF — comando registrato solo localmente.` };
@@ -352,7 +357,7 @@ export default function App() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             targetIp: device.primaryNet.ip,
-            port: 4440,
+            port: arcPort,
             sequenceId,
             timeoutMs: 800,
             command,
@@ -378,7 +383,7 @@ export default function App() {
           timestamp: nowIso,
           direction: 'TX',
           protocol: 'ARC',
-          port: 4440,
+          port: arcPort,
           target,
           opcodeName: data.opcodeName || command.type.toUpperCase(),
           length: localFrame.length,
@@ -392,7 +397,7 @@ export default function App() {
             timestamp: nowIso,
             direction: 'RX',
             protocol: 'ARC',
-            port: 4440,
+            port: arcPort,
             target,
             opcodeName: `${data.opcodeName || 'ARC'}_REPLY`,
             length: String(data.rxHex).split('\n').length * 16,
@@ -485,8 +490,8 @@ export default function App() {
           showToast(data.note);
           return { ok: true, note: data.note };
         }
-        addEvent(ip, 'Network', data.note || `Nessuna risposta da ${ip}:4440.`, 'warning');
-        showToast(data.note || `Timeout da ${ip}:4440`, 'warn');
+        addEvent(ip, 'Network', data.note || `Nessuna risposta da ${ip}:${port}.`, 'warning');
+        showToast(data.note || `Timeout da ${ip}:${port}`, 'warn');
         return { ok: false, note: data.note || 'Nessuna risposta ARC.' };
       } catch {
         return { ok: false, note: 'Backend locale /api/dante/sync-device non raggiungibile.' };
@@ -781,7 +786,7 @@ export default function App() {
           showToast(`NACK da ${rxDevice.name}: ${pair.rxLabel} non modificato.`, 'warn');
         } else if (finalStatus === 'timeout') {
           showToast(
-            `Nessun ACK UDP da ${rxDevice.name} (${rxDevice.primaryNet.ip}:4440) su ${pair.rxLabel}.`,
+            `Nessun ACK UDP da ${rxDevice.name} (${rxDevice.primaryNet.ip}:${rxDevice.arcPort ?? 4440}) su ${pair.rxLabel}.`,
             'warn'
           );
         }

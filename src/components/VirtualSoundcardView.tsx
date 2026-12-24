@@ -3,6 +3,7 @@ import {
   Activity,
   Check,
   Copy,
+  Cpu,
   Download,
   Play,
   Plus,
@@ -15,14 +16,25 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import {
+  ASIO_ALLOWED_BUFFER_SIZES,
+  calculateAsioLatency,
+  createDefaultAsioConfig,
   createDefaultVirtualSoundcardConfig,
   generateAes67DaemonJson,
   generateAes67PtpCommands,
+  generateAsioBridgeProfileJson,
+  generateFlexAsioTomlConfig,
   generatePipeWireAes67Config,
+  generateWineAsioSetupScript,
   type Aes67Encoding,
   type Aes67PacketTimeMs,
   type Aes67SampleRate,
   type Aes67SignalSource,
+  type AsioBufferSize,
+  type AsioClockSource,
+  type AsioConfig,
+  type AsioHostBridgeMode,
+  type AsioSampleFormat,
   type ChannelLevelMeter,
   type DiscoveredAes67Stream,
   type LinuxAudioToolsStatus,
@@ -52,7 +64,7 @@ interface VirtualSoundcardViewProps {
   onNotify: (message: string, severity?: 'info' | 'warning' | 'error') => void;
 }
 
-type InnerTab = 'streams' | 'sap' | 'linux';
+type InnerTab = 'streams' | 'sap' | 'asio' | 'linux';
 
 function meterWidthPct(dbfs: number): number {
   const clamped = Math.max(-60, Math.min(0, dbfs));
@@ -190,9 +202,28 @@ export function VirtualSoundcardView({
     [status]
   );
 
+  const asioConfig: AsioConfig = useMemo(
+    () => config.asio ?? createDefaultAsioConfig(config.rxChannels, config.txChannels),
+    [config.asio, config.rxChannels, config.txChannels]
+  );
+  const asioLatency = useMemo(
+    () => calculateAsioLatency(config.sampleRate, asioConfig.bufferSizeSamples, config.packetTimeMs),
+    [config.sampleRate, asioConfig.bufferSizeSamples, config.packetTimeMs]
+  );
+
   const pipewireConf = useMemo(() => generatePipeWireAes67Config(config), [config]);
   const daemonJson = useMemo(() => generateAes67DaemonJson(config), [config]);
   const ptpCommands = useMemo(() => generateAes67PtpCommands(config), [config]);
+  const wineAsioScript = useMemo(() => generateWineAsioSetupScript(config), [config]);
+  const flexAsioToml = useMemo(() => generateFlexAsioTomlConfig(config), [config]);
+  const asioProfileJson = useMemo(() => generateAsioBridgeProfileJson(config), [config]);
+
+  const updateAsio = (patch: Partial<AsioConfig>) => {
+    void handleApplyConfig({
+      ...config,
+      asio: { ...asioConfig, ...patch },
+    });
+  };
 
   const handleCopy = async (key: string, text: string) => {
     try {
@@ -396,23 +427,31 @@ export function VirtualSoundcardView({
             <Activity className="w-4 h-4" />
             {running ? 'Attiva · AES67 Live' : 'Arrestata'}
           </span>
-          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+          <span aria-hidden="true" className="hidden sm:inline text-slate-300 dark:text-slate-600">·</span>
           <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
             Tx {totalTxMbps.toFixed(2)} Mbps
           </span>
-          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+          <span aria-hidden="true" className="hidden sm:inline text-slate-300 dark:text-slate-600">·</span>
           <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
             Rx {totalRxMbps.toFixed(2)} Mbps
           </span>
-          <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+          <span aria-hidden="true" className="hidden sm:inline text-slate-300 dark:text-slate-600">·</span>
           <span className="font-mono text-slate-600 dark:text-slate-400">
             SAP 9875: {status?.sapListening ? 'ON' : 'OFF'}
           </span>
           {status?.arcBridgeActive && (
             <>
-              <span aria-hidden="true" className="text-slate-300 dark:text-slate-600">·</span>
+              <span aria-hidden="true" className="hidden sm:inline text-slate-300 dark:text-slate-600">·</span>
               <span className="font-mono text-cyan-800 dark:text-cyan-300">
                 ARC :{config.danteArcPort} ON
+              </span>
+            </>
+          )}
+          {asioConfig.enabled && (
+            <>
+              <span aria-hidden="true" className="hidden sm:inline text-slate-300 dark:text-slate-600">·</span>
+              <span className="font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                ASIO {asioConfig.bufferSizeSamples} smp (~{asioLatency.totalRoundTripMs.toFixed(1)} ms)
               </span>
             </>
           )}
@@ -463,7 +502,7 @@ export function VirtualSoundcardView({
       </div>
 
       {/* Sub-navigation */}
-      <div className="flex items-center gap-5 border-b border-slate-200 dark:border-[#2B3340] px-1">
+      <div className="flex items-center gap-5 overflow-x-auto no-scrollbar border-b border-slate-200 dark:border-[#2B3340] px-1">
         {(
           [
             { id: 'streams', label: 'Stream AES67', icon: Volume2 },
@@ -472,6 +511,7 @@ export function VirtualSoundcardView({
               label: `Discovery SAP (${status?.discoveredStreams.length ?? 0})`,
               icon: Radio,
             },
+            { id: 'asio', label: 'ASIO Bridge', icon: Cpu },
             { id: 'linux', label: 'Integrazione Linux', icon: Terminal },
           ] as const
         ).map((tab) => {
@@ -482,13 +522,13 @@ export function VirtualSoundcardView({
               key={tab.id}
               type="button"
               onClick={() => setInnerTab(tab.id)}
-              className={`relative inline-flex items-center gap-1.5 pb-2.5 text-[12.5px] font-medium transition-colors ${
+              className={`relative shrink-0 whitespace-nowrap inline-flex items-center gap-1.5 pb-2.5 text-[12.5px] font-medium transition-colors ${
                 active
                   ? 'text-cyan-800 dark:text-cyan-300'
                   : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
               }`}
             >
-              <Icon className="w-3.5 h-3.5" />
+              <Icon className="w-3.5 h-3.5 shrink-0" />
               {tab.label}
               {active && (
                 <span className="absolute bottom-0 left-0 right-0 h-[2px] bg-cyan-700 dark:bg-cyan-400" />
@@ -1051,6 +1091,292 @@ export function VirtualSoundcardView({
               ))}
             </div>
           )}
+        </div>
+      )}
+
+      {innerTab === 'asio' && (
+        <div className="space-y-4">
+          {/* ASIO Profile Config Card */}
+          <div className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-[#2B3340] rounded-lg p-4 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100">
+                  Profilo di compatibilità ASIO (Low-Latency DAW Bridge)
+                </h3>
+                <p className="text-[11.5px] text-slate-500 dark:text-slate-400">
+                  Allinea buffer, formato PCM e clock PTPv2 per collegare DAW compatibili ASIO tramite{' '}
+                  <strong className="font-medium text-slate-700 dark:text-slate-300">WineASIO + PipeWire-JACK</strong>{' '}
+                  (Linux) o{' '}
+                  <strong className="font-medium text-slate-700 dark:text-slate-300">FlexASIO / driver ASIO nativo</strong>{' '}
+                  (Windows). Un browser o server Node.js non sostituisce una DLL kernel ASIO firmata.
+                </p>
+              </div>
+              <label className="inline-flex items-center gap-2 text-[12px] font-medium text-slate-700 dark:text-slate-300 cursor-pointer shrink-0">
+                <input
+                  type="checkbox"
+                  checked={asioConfig.enabled}
+                  onChange={(e) => updateAsio({ enabled: e.target.checked })}
+                  className="accent-cyan-700 w-3.5 h-3.5"
+                />
+                Profilo ASIO attivo
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-[12px]">
+              <label className="space-y-1">
+                <span className="text-slate-500 dark:text-slate-400">Nome Driver ASIO</span>
+                <input
+                  type="text"
+                  value={asioConfig.driverName}
+                  onChange={(e) =>
+                    setConfig({
+                      ...config,
+                      asio: { ...asioConfig, driverName: e.target.value },
+                    })
+                  }
+                  onBlur={() => updateAsio({ driverName: asioConfig.driverName })}
+                  className="w-full px-2.5 py-1.5 font-mono text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100"
+                />
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-500 dark:text-slate-400">Modalità Bridge</span>
+                <select
+                  value={asioConfig.bridgeMode}
+                  onChange={(e) =>
+                    updateAsio({ bridgeMode: e.target.value as AsioHostBridgeMode })
+                  }
+                  className="w-full px-2 py-1.5 text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100"
+                >
+                  <option value="wineasio_pipewire">WineASIO + PipeWire (Linux)</option>
+                  <option value="flexasio_wasapi">FlexASIO WASAPI (Windows)</option>
+                  <option value="native_dante_vs">Driver ASIO nativo / DVS</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-500 dark:text-slate-400">Buffer Size (campioni)</span>
+                <select
+                  value={asioConfig.bufferSizeSamples}
+                  onChange={(e) =>
+                    updateAsio({
+                      bufferSizeSamples: Number(e.target.value) as AsioBufferSize,
+                    })
+                  }
+                  className="w-full px-2 py-1.5 font-mono text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100"
+                >
+                  {ASIO_ALLOWED_BUFFER_SIZES.map((sz) => (
+                    <option key={sz} value={sz}>
+                      {sz} campioni
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-500 dark:text-slate-400">Formato Sample ASIO</span>
+                <select
+                  value={asioConfig.sampleFormat}
+                  onChange={(e) =>
+                    updateAsio({ sampleFormat: e.target.value as AsioSampleFormat })
+                  }
+                  className="w-full px-2 py-1.5 font-mono text-[11.5px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100"
+                >
+                  <option value="ASIOSTInt24LSB">Int24 LSB (24-bit)</option>
+                  <option value="ASIOSTInt32LSB">Int32 LSB (32-bit)</option>
+                  <option value="ASIOSTFloat32LSB">Float32 LSB (32-bit f)</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-500 dark:text-slate-400">Clock Source</span>
+                <select
+                  value={asioConfig.clockSource}
+                  onChange={(e) =>
+                    updateAsio({ clockSource: e.target.value as AsioClockSource })
+                  }
+                  className="w-full px-2 py-1.5 text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100"
+                >
+                  <option value="ptp_aes67">PTPv2 / AES67</option>
+                  <option value="internal_asio">Interno ASIO</option>
+                </select>
+              </label>
+
+              <label className="space-y-1">
+                <span className="text-slate-500 dark:text-slate-400">Canali ASIO In / Out</span>
+                <div className="flex items-center gap-1.5">
+                  <select
+                    aria-label="Canali ASIO Input"
+                    value={asioConfig.inputChannels}
+                    onChange={(e) => updateAsio({ inputChannels: Number(e.target.value) })}
+                    className="w-full px-1.5 py-1.5 font-mono text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100"
+                  >
+                    {[2, 4, 8, 16, 32].map((n) => (
+                      <option key={n} value={n}>{n}</option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Canali ASIO Output"
+                    value={asioConfig.outputChannels}
+                    onChange={(e) => updateAsio({ outputChannels: Number(e.target.value) })}
+                    className="w-full px-1.5 py-1.5 font-mono text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100"
+                  >
+                    {[2, 4, 8, 16, 32].map((n) => (
+                      <option key={n} value={n}>{n}</option>
+                    ))}
+                  </select>
+                </div>
+              </label>
+            </div>
+
+            {/* Real-time Latency Budget Strip */}
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-100 dark:border-[#212834] text-[12.5px]">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-slate-600 dark:text-slate-400">
+                <span>
+                  Sample Rate:{' '}
+                  <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {config.sampleRate / 1000} kHz
+                  </strong>
+                </span>
+                <span>
+                  Buffer 1-way:{' '}
+                  <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {asioLatency.oneWayBufferMs.toFixed(2)} ms
+                  </strong>
+                </span>
+                <span>
+                  Round-Trip Buffer:{' '}
+                  <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {asioLatency.roundTripBufferMs.toFixed(2)} ms
+                  </strong>
+                </span>
+                <span>
+                  Rete AES67 (ptime):{' '}
+                  <strong className="font-mono tabular-nums text-slate-900 dark:text-slate-100">
+                    {asioLatency.aes67NetworkMs.toFixed(2)} ms
+                  </strong>
+                </span>
+                <span>
+                  Latenza totale stimata:{' '}
+                  <strong
+                    className={`font-mono tabular-nums ${
+                      asioLatency.totalRoundTripMs > 20
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
+                    {asioLatency.totalRoundTripMs.toFixed(2)} ms
+                  </strong>
+                </span>
+              </div>
+              {asioLatency.oneWayBufferMs < 1.0 && (
+                <span className="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-amber-700 dark:text-amber-400">
+                  <AlertTriangle className="w-3.5 h-3.5" />
+                  Buffer molto aggressivo: alto carico CPU / rischio xrun
+                </span>
+              )}
+            </div>
+          </div>
+
+          {/* Real Host ASIO Readiness */}
+          <div className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-[#2B3340] rounded-lg p-4 space-y-3">
+            <h3 className="text-[13px] font-semibold text-slate-900 dark:text-slate-100">
+              Stato bridge ASIO rilevato sull&apos;host
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 text-[11.5px] font-mono">
+              {[
+                ['pw-jack', tools?.pwJack],
+                ['jackd', tools?.jackd],
+                ['pipewire', tools?.pipewire],
+                ['wine', tools?.wine],
+                ['wineasio', tools?.wineasioInstalled],
+              ].map(([name, ok]) => (
+                <div
+                  key={String(name)}
+                  className={`px-2.5 py-1.5 rounded-md border text-center ${
+                    ok
+                      ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
+                      : 'border-slate-200 dark:border-[#2B3340] bg-slate-50 dark:bg-[#0D1117] text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  <div>{String(name)}</div>
+                  <div className="text-[10px]">{ok ? 'Rilevato' : 'Assente'}</div>
+                </div>
+              ))}
+            </div>
+            {(tools?.windowsAsioDrivers?.length ?? 0) > 0 ? (
+              <div className="text-[12px] text-slate-700 dark:text-slate-300">
+                Driver ASIO Windows registrati:{' '}
+                <span className="font-mono">{tools!.windowsAsioDrivers.join(', ')}</span>
+              </div>
+            ) : (
+              <div className="text-[11.5px] text-slate-500 dark:text-slate-400">
+                Nessun driver ASIO di sistema Windows (
+                <code className="font-mono">HKLM\SOFTWARE\ASIO</code>) rilevato su questo host.
+              </div>
+            )}
+          </div>
+
+          {/* Ready-to-use ASIO Export Blocks */}
+          {[
+            {
+              key: 'wineasio',
+              title: 'Script WineASIO + PipeWire-JACK per Linux (setup-wineasio.sh)',
+              filename: 'setup-wineasio.sh',
+              content: wineAsioScript,
+              mime: 'text/x-shellscript',
+            },
+            {
+              key: 'flexasio',
+              title: 'Profilo FlexASIO WASAPI Exclusive per Windows (FlexASIO.toml)',
+              filename: 'FlexASIO.toml',
+              content: flexAsioToml,
+              mime: 'text/plain',
+            },
+            {
+              key: 'asio-json',
+              title: 'Profilo Bridge ASIO ↔ AES67 (asio-aes67-profile.json)',
+              filename: 'asio-aes67-profile.json',
+              content: asioProfileJson,
+              mime: 'application/json',
+            },
+          ].map((block) => (
+            <div
+              key={block.key}
+              className="bg-white dark:bg-[#161B22] border border-slate-200 dark:border-[#2B3340] rounded-lg overflow-hidden"
+            >
+              <div className="px-4 py-2.5 border-b border-slate-200 dark:border-[#2B3340] flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[12.5px] font-semibold text-slate-800 dark:text-slate-200">
+                  {block.title}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopy(block.key, block.content)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] border border-slate-200 dark:border-[#2B3340] rounded-md"
+                  >
+                    {copiedKey === block.key ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    Copia
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownload(block.filename, block.content, block.mime)}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11.5px] border border-slate-200 dark:border-[#2B3340] rounded-md"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Scarica
+                  </button>
+                </div>
+              </div>
+              <pre className="p-4 text-[11.5px] font-mono leading-relaxed overflow-x-auto bg-slate-50 dark:bg-[#0D1117] text-slate-700 dark:text-slate-300">
+                {block.content}
+              </pre>
+            </div>
+          ))}
         </div>
       )}
 

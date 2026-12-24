@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import type { DanteDevice, SampleRate } from '../types/dante';
 import { validateDeviceName, validateIpv4 } from '../utils/danteEngine';
@@ -11,7 +11,7 @@ interface AddDeviceModalProps {
 
 const TEMPLATES = [
   { id: 'linux', label: 'Host Linux PipeWire / AES67', manufacturer: 'Linux Audio Host', model: 'PipeWire AES67 Node', tx: 4, rx: 4, maxFlows: 16, aes67: true },
-  { id: 'stagebox', label: 'Stagebox 8x8', manufacturer: 'Allen & Heath', model: 'DT168 / Compact Stagebox', tx: 8, rx: 4, maxFlows: 16, aes67: true },
+  { id: 'stagebox', label: 'Stagebox Compact 8x4', manufacturer: 'Allen & Heath', model: 'DT168 / Compact Stagebox', tx: 8, rx: 4, maxFlows: 16, aes67: true },
   { id: 'avio', label: 'Audinate Dante AVIO 2x2', manufacturer: 'Audinate', model: 'Dante AVIO Analog', tx: 2, rx: 2, maxFlows: 2, aes67: true },
   { id: 'wireless', label: 'Ricevitore Wireless 4x0', manufacturer: 'Sennheiser', model: 'EW-DX EM 4 Dante', tx: 4, rx: 0, maxFlows: 4, aes67: false },
 ];
@@ -22,6 +22,14 @@ export function AddDeviceModal({ existingDevices, onClose, onAdd }: AddDeviceMod
   const [ip, setIp] = useState(`192.168.10.${60 + existingDevices.length}`);
   const [sampleRate, setSampleRate] = useState<SampleRate>(48000);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

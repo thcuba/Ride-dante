@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  calculateAsioLatency,
+  createDefaultAsioConfig,
   createDefaultVirtualSoundcardConfig,
   decodeRtpAudioPacket,
   decodeSapAnnouncementPacket,
@@ -10,11 +12,15 @@ import {
   generateAes67DaemonJson,
   generateAes67PtpCommands,
   generateAes67SessionSdp,
+  generateAsioBridgeProfileJson,
+  generateFlexAsioTomlConfig,
   generatePipeWireAes67Config,
   generatePcmFrameSamples,
+  generateWineAsioSetupScript,
   hashStringToMsgId,
   isAllowedAes67StreamIp,
   isValidAes67SessionName,
+  isValidAsioDriverName,
   isValidRtpPort,
   measurePcmPayloadLevels,
   parseAes67Sdp,
@@ -171,3 +177,44 @@ test('AES67 validators and Linux config generators sanitize inputs strictly', ()
   assert.match(ptp, /ptp4l -i enp3s0/);
   assert.ok(estimatedAes67BitrateMbps(48000, 8, 'L24', 1) > 9);
 });
+
+test('ASIO config defaults, latency math, validators, and bridge config exporters work accurately', () => {
+  assert.equal(isValidAsioDriverName('DanteVSC-ASIO'), true);
+  assert.equal(isValidAsioDriverName('Bad;rm -rf'), false);
+  assert.equal(isValidAsioDriverName(''), false);
+
+  const latency = calculateAsioLatency(48000, 128, 1);
+  assert.equal(latency.oneWayBufferMs, 2.67);
+  assert.equal(latency.roundTripBufferMs, 5.33);
+  assert.equal(latency.aes67NetworkMs, 1);
+  assert.equal(latency.totalRoundTripMs, 6.33);
+
+  const latency96 = calculateAsioLatency(96000, 64, 0.25);
+  assert.equal(latency96.oneWayBufferMs, 0.67);
+  assert.equal(latency96.totalRoundTripMs, 1.58);
+
+  const cfg = createDefaultVirtualSoundcardConfig('192.168.10.50', 'enp3s0');
+  cfg.asio = {
+    ...createDefaultAsioConfig(8, 8),
+    driverName: 'Studio-ASIO',
+    bufferSizeSamples: 256,
+    sampleFormat: 'ASIOSTFloat32LSB',
+  };
+
+  const wine = generateWineAsioSetupScript(cfg);
+  assert.match(wine, /clock\.force-quantum 256/);
+  assert.match(wine, /PIPEWIRE_LATENCY="256\/48000"/);
+  assert.match(wine, /WINEASIO_NUMBER_INPUTS=8/);
+
+  const flex = generateFlexAsioTomlConfig(cfg);
+  assert.match(flex, /backend = "Windows WASAPI"/);
+  assert.match(flex, /bufferSizeSamples = 256/);
+  assert.match(flex, /wasapiExclusiveMode = true/);
+
+  const profile = JSON.parse(generateAsioBridgeProfileJson(cfg));
+  assert.equal(profile.asioDriver.name, 'Studio-ASIO');
+  assert.equal(profile.asioDriver.sampleFormat, 'ASIOSTFloat32LSB');
+  assert.equal(profile.asioDriver.latencyEstimateMs.oneWayBufferMs, 5.33);
+  assert.equal(profile.aes67Transport.interfaceName, 'enp3s0');
+});
+
