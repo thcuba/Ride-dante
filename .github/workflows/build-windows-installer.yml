@@ -47,10 +47,25 @@ jobs:
           if ($raw -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') {
             throw "Versione non valida: $raw"
           }
-          "version=$raw" >> $env:GITHUB_OUTPUT
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$raw" -Encoding utf8NoBOM
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: TypeScript lint
+        run: npm run lint
 
       - name: Run unit tests
-        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts src/utils/aes67Engine.test.ts src/server/platform.test.ts
+        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts src/utils/aes67Engine.test.ts src/server/platform.test.ts src/utils/subnetScanner.test.ts
+
+      - name: Build production frontend
+        run: npm run build
 
       - name: Build installer .exe + SHA-256
         env:
@@ -60,7 +75,8 @@ jobs:
           $nodeExe = (Get-Command node).Source
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-installer.ps1 `
             -Version "$env:BUILD_VERSION" `
-            -NodeExePath "$nodeExe"
+            -NodeExePath "$nodeExe" `
+            -SkipNpmBuild
           $exe = Get-ChildItem -Path 'build-win/out' -Filter '*.exe' | Select-Object -First 1
           if (-not $exe) { throw 'Installer .exe non trovato in build-win/out' }
           $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()

@@ -39,7 +39,7 @@ jobs:
         run: npm run lint
 
       - name: Unit tests
-        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts src/utils/aes67Engine.test.ts src/server/platform.test.ts
+        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts src/utils/aes67Engine.test.ts src/server/platform.test.ts src/utils/subnetScanner.test.ts
 
       - name: Production frontend build
         run: npm run build
@@ -55,9 +55,16 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $null = [System.Management.Automation.Language.Parser]::ParseFile('deploy/windows/launcher.ps1', [ref]$null, [ref]$errs1)
-          if ($errs1.Count -gt 0) { throw "Errore sintassi launcher.ps1: $errs1" }
-          $null = [System.Management.Automation.Language.Parser]::ParseFile('scripts/build-windows-installer.ps1', [ref]$null, [ref]$errs2)
-          if ($errs2.Count -gt 0) { throw "Errore sintassi build-windows-installer.ps1: $errs2" }
-          $iss = Get-Content 'deploy/windows/dante-control.iss' -Raw
+          $tokens1 = $null
+          $errs1 = $null
+          $launcherPath = (Resolve-Path 'deploy/windows/launcher.ps1').Path
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($launcherPath, [ref]$tokens1, [ref]$errs1)
+          if ($errs1 -and $errs1.Count -gt 0) { throw "Errore sintassi launcher.ps1: $($errs1 -join '; ')" }
+          $tokens2 = $null
+          $errs2 = $null
+          $buildScriptPath = (Resolve-Path 'scripts/build-windows-installer.ps1').Path
+          $null = [System.Management.Automation.Language.Parser]::ParseFile($buildScriptPath, [ref]$tokens2, [ref]$errs2)
+          if ($errs2 -and $errs2.Count -gt 0) { throw "Errore sintassi build-windows-installer.ps1: $($errs2 -join '; ')" }
+          $issPath = (Resolve-Path 'deploy/windows/dante-control.iss').Path
+          $iss = Get-Content $issPath -Raw
           if ($iss -notmatch 'OutputBaseFilename=') { throw 'File .iss non valido' }
