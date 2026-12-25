@@ -1,77 +1,77 @@
 # Dante Control Linux
 
-Interfaccia web e backend Node.js/Linux ispirata a **Dante Controller**, progettata per configurare e diagnosticare reti audio **Dante** (ARC `UDP 4440`, ConMon `UDP 8700`, Avahi/mDNS `UDP 5353`) e includere una **Virtual Soundcard AES67** (`RTP L16/L24`, `SAP/SDP UDP 9875`) con bridge opzionale Dante ARC/ConMon.
+Web interface and Node.js/Linux backend inspired by **Dante Controller**, designed to configure and diagnose **Dante** audio networks (ARC `UDP 4440`, ConMon `UDP 8700`, Avahi/mDNS `UDP 5353`) and provide an integrated **AES67 Virtual Soundcard** (`RTP L16/L24`, `SAP/SDP UDP 9875`) with an optional Dante ARC/ConMon bridge.
 
-> **Nessuna modalità demo:** l'applicazione si avvia vuota e opera esclusivamente su socket UDP reali, preset XML o nodi rilevati/aggiunti esplicitamente.
+> **No demo mode:** the application starts empty and operates exclusively on real UDP sockets, XML presets, or devices that are explicitly discovered or added.
 
 ---
 
-## Funzionalità Principali
+## Key Features
 
-### 1. Controllo Rete Dante
-- **Routing (`Routing`):** matrice crosspoint Tx → Rx con patch diagonale, filtri Tx/Rx, indicatori stato (`Connesso`, `Multicast`, `Sample rate mismatch`, `Limite flussi`, `Device Lock`), livelli dBFS reali e blocco automatico del loopback sullo stesso dispositivo.
-- **Clock Status (`Clock Status`):** elezione IEEE 1588 PTPv2 (BMCA automatico), gestione `Preferred Leader` e `Enable Sync to External`, monitoraggio `Offset (µs)`, `Jitter (µs)`, `Freq. (ppm)` e contatore `Cambi GM`.
-- **Device Info (`Device Info` & `Device View`):** ricerca dispositivi, sincronizzazione manuale (`Sync`), `Identify`, stato `UDP ACK/NACK/TIMEOUT`, gestione completa di:
-  - nome nodo e nomi canali Tx/Rx
-  - sample rate (`44.1` – `192 kHz`), encoding (`PCM16`/`PCM24`/`PCM32`), latenza (`0.15` – `5.0 ms`)
-  - configurazione clock, AES67 (`239.x`), flussi multicast
-  - rete primaria/secondaria, modalità switch (`Switched`/`Redundant`) e `Device Lock` (PIN 4 cifre)
-- **Network Status (`Network Status`):** banda stimata Tx/Rx, verifica subnet primaria, stato link e velocità (`100M` / `1G` / `10G`), errori Rx/CRC/Drop dalla telemetria ConMon.
-- **Events (`Events`):** registro cronologico di operazioni routing, clock, network, multicast, AES67, preset e sicurezza.
+### 1. Dante Network Control
+- **Routing (`Routing`):** Tx → Rx crosspoint matrix with diagonal patch, Tx/Rx filters, status indicators (`Connected`, `Multicast`, `Sample rate mismatch`, `Flow limit`, `Device Lock`), live dBFS levels, and automatic self-routing loopback protection.
+- **Clock Status (`Clock Status`):** IEEE 1588 PTPv2 election (automatic BMCA), `Preferred Leader` and `Enable Sync to External` toggles, `Offset (µs)`, `Jitter (µs)`, `Freq. (ppm)` monitoring, and `GM Changes` counter.
+- **Device Info (`Device Info` & `Device View`):** device search, manual sync (`Sync`), `Identify`, `UDP ACK/NACK/TIMEOUT` status, and full management of:
+  - device name and Tx/Rx channel labels
+  - sample rate (`44.1` – `192 kHz`), encoding (`PCM16`/`PCM24`/`PCM32`), latency (`0.15` – `5.0 ms`)
+  - clock settings, AES67 (`239.x`), multicast flows
+  - primary/secondary networking, switch mode (`Switched`/`Redundant`), and `Device Lock` (4-digit PIN)
+- **Network Status (`Network Status`):** estimated Tx/Rx bandwidth, primary subnet verification, link state and speed (`100M` / `1G` / `10G`), and Rx/CRC/Drop error counters from ConMon telemetry.
+- **Events (`Events`):** chronological log of routing, clock, network, multicast, AES67, preset, and security events.
 - **Linux Host (`Linux Host`):**
-  - **Interfacce & CLI:** rilevamento interfacce host e comandi pronti per `avahi-browse`, `ptp4l`, PipeWire.
-  - **Packet Inspector:** probe ARC diretto (`GET_DEVICE_NAME`), `Connetti Nodo IP` (sync completa ARC + ConMon), query raw mDNS (`_netaudio-arc._udp.local`) e hex dump dei frame binari TX/RX (`ARC`, `ConMon`, `mDNS`, `SAP/SDP`).
-  - **Preset XML:** salvataggio persistente su `.data/presets.json`, importazione ed esportazione XML compatibile con snapshot routing/multicast.
+  - **Interfaces & CLI:** host interface detection and ready-to-use commands for `avahi-browse`, `ptp4l`, and PipeWire.
+  - **Packet Inspector:** direct ARC probe (`GET_DEVICE_NAME`), `Connect Node IP` (full ARC + ConMon sync), raw mDNS query (`_netaudio-arc._udp.local`), and hex dumps of TX/RX binary frames (`ARC`, `ConMon`, `mDNS`, `SAP/SDP`).
+  - **XML Presets:** persistent storage in `.data/presets.json`, plus import and export of XML snapshots compatible with routing and multicast configurations.
 
-### 2. Virtual Soundcard AES67 (`Virtual Soundcard`)
-- **Motore RTP RFC-3550 reale (`UDP`):** trasmette e riceve pacchetti PCM big-endian (`L24` / `L16`, `48 kHz` / `96 kHz`, `ptime` `1 ms` / `0.25 ms`).
-  - **Flussi Tx:** sorgente selezionabile tra silenzio (`0 PCM`), tono sinusoidale di riferimento `1 kHz (-20 dBFS)` o `Pink Noise (-20 dBFS)`, copia SDP RFC-4566.
-  - **Flussi Rx:** conteggio pacchetti ricevuti/persi/fuori ordine, jitter RFC-3550 (`µs`), banda misurata (`Mbps`) e **livelli Peak/RMS dBFS calcolati dai byte PCM reali**.
-- **Annunci e Discovery SAP/SDP (`UDP 9875`, `239.255.255.255`):** annuncio periodico RFC-2974, invio pacchetto di rimozione (`T=1`) allo stop, decodifica flussi in rete e sottoscrizione rapida con `Ricevi Stream`.
-- **Bridge Dante ARC/ConMon opzionale (`:4440` / `:8700`):** espone la scheda virtuale come nodo Dante interrogabile dalla matrice **Routing** (con tutti i canali Tx/Rx configurati e livelli live ConMon).
-- **Integrazione Linux:** rilevamento automatico sull'host di `pipewire`, `pw-cli`, `pactl`, `jackd`, `aplay`, `arecord`, `ptp4l`, moduli kernel `snd_aloop` e `ravenna_lkm`, con esportazione e download delle configurazioni:
+### 2. AES67 Virtual Soundcard (`Virtual Soundcard`)
+- **Real RFC-3550 RTP engine (`UDP`):** transmits and receives big-endian PCM packets (`L24` / `L16`, `48 kHz` / `96 kHz`, `ptime` `1 ms` / `0.25 ms`).
+  - **Tx Streams:** selectable signal source between silence (`0 PCM`), `1 kHz (-20 dBFS)` reference sine tone, or `Pink Noise (-20 dBFS)`, with RFC-4566 SDP copy support.
+  - **Rx Streams:** received/lost/out-of-order packet counters, RFC-3550 jitter (`µs`), measured bandwidth (`Mbps`), and **Peak/RMS dBFS levels computed from real PCM bytes**.
+- **SAP/SDP Announcements & Discovery (`UDP 9875`, `239.255.255.255`):** periodic RFC-2974 announcements, deletion packet (`T=1`) sent on stop, network stream decoding, and quick subscription via `Receive Stream`.
+- **Optional Dante ARC/ConMon Bridge (`:4440` / `:8700`):** exposes the virtual soundcard as a Dante node queryable from the **Routing** matrix (with all configured Tx/Rx channels and live ConMon levels).
+- **Linux Integration:** automatic host detection for `pipewire`, `pw-cli`, `pactl`, `jackd`, `aplay`, `arecord`, `ptp4l`, and the `snd_aloop` and `ravenna_lkm` kernel modules, with export and download for:
   - `50-aes67-vsoundcard.conf` (`PipeWire` `module-rtp-sink` / `module-rtp-source`)
-  - `aes67-daemon.json` (`aes67-linux-daemon` / driver kernel RAVENNA ALSA)
+  - `aes67-daemon.json` (`aes67-linux-daemon` / RAVENNA ALSA kernel driver)
   - `aes67-ptp4l.cfg` (PTPv2 IEEE 1588-2008)
 
 ---
 
-## Requisiti
+## Requirements
 
-- **Node.js** `>= 22` (esecuzione nativa TypeScript erasable in produzione)
-- **Linux** consigliato per discovery `avahi-browse`, socket multicast LAN, `ptp4l` e integrazione PipeWire/ALSA
-- Porta HTTP locale: `3000` (configurabile via variabile `PORT`)
+- **Node.js** `>= 22` (native erasable TypeScript execution in production)
+- **Linux** recommended for `avahi-browse` discovery, LAN multicast sockets, `ptp4l`, and PipeWire/ALSA integration
+- Local HTTP port: `3000` (configurable via the `PORT` environment variable)
 
 ---
 
-## Avvio e Build
+## Running & Building
 
 ```bash
-# Installa le dipendenze
+# Install dependencies
 npm install
 
-# Avvio in sviluppo (Express + Vite middleware su http://localhost:3000)
+# Start in development (Express + Vite middleware at http://localhost:3000)
 npm run dev
 
-# Controllo TypeScript
+# TypeScript check
 npm run lint
 
-# Build produzione frontend + avvio server
+# Build frontend for production and start the server
 npm run build
 npm run start
 ```
 
 ---
 
-## Installazione Automatica su Linux (Dipendenze Esterne)
+## Automated Linux Installation (External Dependencies)
 
-Lo script `scripts/install-linux-deps.sh` supporta **Debian/Ubuntu/Mint/Pop!_OS** (`apt`), **Fedora/RHEL/Rocky/Alma** (`dnf`) e **Arch/Manjaro/EndeavourOS** (`pacman`). Installa i pacchetti di sistema (`avahi-daemon`, `avahi-utils`, `nss-mdns`, `linuxptp`, `pipewire`, `wireplumber`, `alsa-utils`, `iproute2`), configura `/etc/linuxptp/aes67.cfg`, verifica Node.js `>= 22` ed esegue `npm install && npm run build`.
+`scripts/install-linux-deps.sh` supports **Debian/Ubuntu/Mint/Pop!_OS** (`apt`), **Fedora/RHEL/Rocky/Alma** (`dnf`), and **Arch/Manjaro/EndeavourOS** (`pacman`). It installs system packages (`avahi-daemon`, `avahi-utils`, `nss-mdns`, `linuxptp`, `pipewire`, `wireplumber`, `alsa-utils`, `iproute2`), configures `/etc/linuxptp/aes67.cfg`, verifies Node.js `>= 22`, and runs `npm install && npm run build`.
 
 ```bash
-# Anteprima senza modifiche
+# Dry run without modifying the system
 bash scripts/install-linux-deps.sh --dry-run
 
-# Installazione completa con profilo PipeWire AES67, regole UFW e servizio systemd
+# Full setup with PipeWire AES67 profile, UFW rules, and systemd service
 bash scripts/install-linux-deps.sh \
   --iface eth0 \
   --with-pipewire-config \
@@ -79,40 +79,40 @@ bash scripts/install-linux-deps.sh \
   --with-systemd
 ```
 
-Opzioni aggiuntive:
-- `--ptp-domain <0-127>` per impostare il dominio PTPv2 in `/etc/linuxptp/aes67.cfg`
-- `--port <1024-65535>` per cambiare la porta HTTP locale (default `3000`)
-- `--with-ravenna-alsa` per installare anche dipendenze build e header kernel per il driver `MergingTechnologies/ravenna-alsa-lkm` (la compilazione e il caricamento del modulo `.ko` restano manuali con `root`)
-- `--skip-npm` per installare solo i pacchetti di sistema
+Additional options:
+- `--ptp-domain <0-127>` to set the PTPv2 domain in `/etc/linuxptp/aes67.cfg`
+- `--port <1024-65535>` to change the local HTTP port (default `3000`)
+- `--with-ravenna-alsa` to also install build dependencies and kernel headers for `MergingTechnologies/ravenna-alsa-lkm` (compiling and loading the `.ko` module remains a manual `root` step)
+- `--skip-npm` to install system packages only
 
-### Avvio con Docker (Linux LAN)
+### Running with Docker (Linux LAN)
 
-Il `Dockerfile` include i tool userspace Linux (`avahi-utils`, `linuxptp`, `pipewire`, `wireplumber`, `alsa-utils`, `iproute2`) e `docker-compose.yml` usa `network_mode: host` per permettere multicast AES67, mDNS e ARC sulla rete locale:
+The `Dockerfile` includes Linux userspace tools (`avahi-utils`, `linuxptp`, `pipewire`, `wireplumber`, `alsa-utils`, `iproute2`), and `docker-compose.yml` uses `network_mode: host` so AES67 multicast, mDNS, and ARC work on the local network:
 
 ```bash
 docker compose up --build -d
 ```
 
-> Nota: `snd-aloop` e `ravenna-alsa-lkm` sono moduli del kernel Linux e vanno gestiti direttamente sul sistema host (non dentro un container isolato).
+> Note: `snd-aloop` and `ravenna-alsa-lkm` are Linux kernel modules and must be managed directly on the host OS (not inside an isolated container).
 
 ---
 
-## Installer Grafico Windows (`.exe` con Inno Setup 6)
+## Windows Graphical Installer (`.exe` with Inno Setup 6)
 
-È disponibile un pacchetto completo per **Windows 10/11** limitato al server locale e ai protocolli UDP nativi (ARC, ConMon, mDNS raw, RTP AES67, SAP/SDP), senza driver kernel esterni e senza toccare la configurazione Linux:
+A complete package for **Windows 10/11** is available, scoped to the local server and native UDP protocols (ARC, ConMon, raw mDNS, AES67 RTP, SAP/SDP), with no external kernel drivers and no changes to Linux configuration:
 
-- **Wizard grafico in italiano (`deploy/windows/dante-control.iss`):** installa l'app già compilata con runtime **Node.js 22 portatile** verificato via SHA-256, crea collegamenti Desktop/Menu Start con avvio silenzioso (`launcher.ps1` + `start-dante-control.vbs`), offre avvio automatico opzionale e configura regole **Windows Firewall** reversibili per la LAN privata (`UDP 4440, 8700, 5353, 9875, 5004–5020` e `TCP 3000` su `LocalSubnet`).
-- **Preset utente:** su Windows vengono salvati in `%LOCALAPPDATA%\DanteControlLinux` per evitare problemi di permessi in `Program Files` e poterli conservare o rimuovere alla disinstallazione.
+- **Graphical setup wizard (`deploy/windows/dante-control.iss`):** installs the built application bundled with a SHA-256-verified portable **Node.js 22** runtime, creates Desktop/Start Menu shortcuts with a silent launcher (`launcher.ps1` + `start-dante-control.vbs`), offers optional autostart, and configures reversible **Windows Firewall** rules for the private LAN (`UDP 4440, 8700, 5353, 9875, 5004–5020` and `TCP 3000` on `LocalSubnet`).
+- **User presets:** on Windows, presets are stored in `%LOCALAPPDATA%\DanteControlLinux` to avoid permission issues inside `Program Files` and can be kept or removed on uninstall.
 
-### Compilazione locale su Windows
+### Local Build on Windows
 
-Requisiti: **PowerShell 7+** (o Windows PowerShell), **Node.js >= 22**, **Inno Setup 6** (`ISCC.exe`).
+Requirements: **PowerShell 7+** (or Windows PowerShell), **Node.js >= 22**, and **Inno Setup 6** (`ISCC.exe`).
 
 ```powershell
-# Compila frontend, include Node.js 22 portatile (con verifica SHA-256) e genera il file .exe
+# Build frontend, bundle portable Node.js 22 (SHA-256 verified), and generate the .exe installer
 pwsh -File scripts/build-windows-installer.ps1 -Version 1.0.0
 
-# Opzionale: usa un node.exe locale già presente e/o firma Authenticode
+# Optional: reuse an existing local node.exe and/or apply Authenticode signing
 pwsh -File scripts/build-windows-installer.ps1 `
   -Version 1.0.0 `
   -NodeExePath "C:\Program Files\nodejs\node.exe" `
@@ -120,119 +120,95 @@ pwsh -File scripts/build-windows-installer.ps1 `
   -SignCertPassword "<password>"
 ```
 
-L'eseguibile finale viene salvato in `build-win/out/DanteControlLinux-Setup-<versione>-x64.exe`.
+The final executable is written to `build-win/out/DanteControlLinux-Setup-<version>-x64.exe`.
 
-### Build automatica su GitHub Actions (Linux & Windows)
+### Automated Builds on GitHub Actions (Linux & Windows)
 
 | Workflow | Trigger | Output |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | Push su `main`/`master` e PR | Lint TypeScript, `28` test unitari, build e validazione script su Linux e Windows |
-| `.github/workflows/build-linux.yml` | Manuale (`workflow_dispatch`) o `workflow_call` | Archivio `dante-control-linux-<v>-linux-x64.tar.gz` + `.sha256` |
-| `.github/workflows/build-windows-installer.yml` | Manuale (`workflow_dispatch`) o `workflow_call` | Installer `DanteControlLinux-Setup-<v>-x64.exe` + `.sha256` |
-| `.github/workflows/release.yml` | Push di tag `v*` (es. `v1.0.0`) | Esegue entrambe le build e pubblica la GitHub Release con artefatti e checksum |
+| `.github/workflows/ci.yml` | Push to `main`/`master` and PRs | TypeScript lint, production build, and script validation on Linux and Windows |
+| `.github/workflows/build-linux.yml` | Manual (`workflow_dispatch`) or `workflow_call` | `dante-control-linux-<v>-linux-x64.tar.gz` archive + `.sha256` |
+| `.github/workflows/build-windows-installer.yml` | Manual (`workflow_dispatch`) or `workflow_call` | `DanteControlLinux-Setup-<v>-x64.exe` installer + `.sha256` |
+| `.github/workflows/release.yml` | Tag push `v*` (e.g., `v1.0.0`) | Runs both builds and publishes a GitHub Release with artifacts and checksums |
 
-> Nota SmartScreen: se l'eseguibile `.exe` non è firmato con un certificato Authenticode, Windows Defender SmartScreen può mostrare un avviso al primo avvio.
-
----
-
-## Test Automatici
-
-### Test unitari (codec ARC, ConMon, mDNS, XML, RTP/SAP/SDP AES67, validatori)
-```bash
-npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts src/utils/aes67Engine.test.ts src/server/platform.test.ts
-```
-
-### Test end-to-end su nodo Dante virtuale CLI
-Avvia un nodo Dante virtuale locale (`127.0.0.1:4440` ARC + `:8700` ConMon) ed esegue la verifica completa di sync, telemetria, comandi ARC, rilettura round-trip e rifiuti di sicurezza HTTP 400 (con il server in esecuzione su `:3000`):
-
-```bash
-npx --yes tsx scripts/virtual-dante-network.ts
-```
-
-Per mantenere il nodo virtuale attivo e testarlo manualmente dall'interfaccia web:
-
-```bash
-npx --yes tsx scripts/virtual-dante-network.ts --serve
-```
+> SmartScreen note: if the `.exe` installer is not signed with an Authenticode certificate, Windows Defender SmartScreen may show a warning on first launch.
 
 ---
 
-## API Backend (`server.ts`)
+## Backend API (`server.ts`)
 
-| Metodo | Endpoint | Descrizione |
+| Method | Endpoint | Description |
 | --- | --- | --- |
-| `GET` | `/api/health` | Stato server locale |
-| `GET` | `/api/network/interfaces` | Elenco interfacce IPv4 dell'host |
-| `POST` | `/api/network/scan` | Diagnostica e scansione host Linux |
-| `GET` / `POST` / `DELETE` | `/api/presets` / `/api/presets/:id` | Persistenza preset XML locali |
-| `POST` | `/api/dante/discover` | Discovery mDNS (`avahi-browse` + raw `UDP 5353`) e sync nodi |
-| `POST` | `/api/dante/probe` | Probe diretto ARC `GET_DEVICE_NAME` (`UDP 4440`) |
-| `POST` | `/api/dante/mdns-browse` | Query raw PTR `_netaudio-arc._udp.local` |
-| `POST` | `/api/dante/sync-device` | Sync completa singolo IP (ARC + ConMon) |
-| `POST` | `/api/dante/telemetry` | Polling telemetria ConMon (`UDP 8700`) |
-| `POST` | `/api/dante/arc-send` | Invio comandi ARC binari validati tramite allowlist |
-| `GET` | `/api/vsoundcard/status` | Stato live motore AES67, metriche Tx/Rx, discovery SAP, tool Linux |
-| `POST` | `/api/vsoundcard/config` | Salva e valida configurazione Virtual Soundcard |
-| `POST` | `/api/vsoundcard/start` | Avvia transceiver RTP/SAP (+ bridge ARC/ConMon opzionale) |
-| `POST` | `/api/vsoundcard/stop` | Invia SAP delete e arresta tutti i socket |
-| `POST` | `/api/vsoundcard/sap-announce` | Invio manuale annuncio SAP/SDP |
-| `DELETE` | `/api/vsoundcard/discovered` | Svuota la lista flussi SAP rilevati |
+| `GET` | `/api/health` | Local server status |
+| `GET` | `/api/network/interfaces` | List of host IPv4 interfaces |
+| `POST` | `/api/network/scan` | Linux host diagnostics and scan |
+| `GET` / `POST` / `DELETE` | `/api/presets` / `/api/presets/:id` | Local XML preset persistence |
+| `POST` | `/api/dante/discover` | mDNS discovery (`avahi-browse` + raw `UDP 5353`) and node sync |
+| `POST` | `/api/dante/probe` | Direct ARC `GET_DEVICE_NAME` probe (`UDP 4440`) |
+| `POST` | `/api/dante/mdns-browse` | Raw PTR query for `_netaudio-arc._udp.local` |
+| `POST` | `/api/dante/sync-device` | Full single-IP sync (ARC + ConMon) |
+| `POST` | `/api/dante/telemetry` | ConMon telemetry polling (`UDP 8700`) |
+| `POST` | `/api/dante/arc-send` | Send allowlist-validated binary ARC commands |
+| `GET` | `/api/vsoundcard/status` | Live AES67 engine status, Tx/Rx metrics, SAP discovery, and host tools |
+| `POST` | `/api/vsoundcard/config` | Save and validate Virtual Soundcard configuration |
+| `POST` | `/api/vsoundcard/start` | Start RTP/SAP transceiver (+ optional ARC/ConMon bridge) |
+| `POST` | `/api/vsoundcard/stop` | Send SAP delete and stop all sockets |
+| `POST` | `/api/vsoundcard/sap-announce` | Manual SAP/SDP announcement |
+| `DELETE` | `/api/vsoundcard/discovered` | Clear discovered SAP streams list |
 
 ---
 
-## Struttura del Progetto
+## Project Structure
 
 ```text
-server.ts                              # Server Express, route Dante/AES67, socket UDP e Vite middleware
-Dockerfile                             # Immagine Node 22 con tool userspace audio/rete Linux
-docker-compose.yml                     # Avvio rapido con network_mode: host
-deploy/                                # Template systemd, PipeWire AES67 e ptp4l
-deploy/windows/                        # Script Inno Setup (.iss), launcher PowerShell e wrapper silenzioso
-.github/workflows/                     # Build automatica installer Windows .exe su windows-latest
+server.ts                              # Express server, Dante/AES67 routes, UDP sockets, and Vite middleware
+Dockerfile                             # Node 22 image with Linux audio/network userspace tools
+docker-compose.yml                     # Quick start with network_mode: host
+deploy/                                # systemd, PipeWire AES67, and ptp4l templates
+deploy/windows/                        # Inno Setup (.iss) script, PowerShell launcher, and silent wrapper
+.github/workflows/                     # Automated Linux & Windows builds and releases
 scripts/
-  install-linux-deps.sh                # Installer multi-distro per dipendenze Linux + build
-  build-windows-installer.ps1          # Packaging + compilazione Inno Setup per Windows
-  virtual-dante-network.ts             # Harness CLI esterno per test end-to-end ARC/ConMon
+  install-linux-deps.sh                # Multi-distro Linux dependency installer + build script
+  build-windows-installer.ps1          # Packaging + Inno Setup compilation for Windows
 src/
-  App.tsx                              # Stato rete, polling ConMon, dispatch ARC, toast e navigazione
-  types/dante.ts                       # Tipi condivisi
+  App.tsx                              # Network state, ConMon polling, ARC dispatch, toasts, and navigation
+  types/dante.ts                       # Shared types
   components/
-    TopBar.tsx                         # Navigazione principale
-    RoutingMatrix.tsx                  # Matrice crosspoint Tx/Rx
-    ClockStatusView.tsx                # Stato PTPv2 / BMCA
-    DeviceInfoView.tsx                 # Tabella dispositivi e azioni rapide
-    DeviceViewModal.tsx                # Configurazione dettagliata per dispositivo
-    NetworkStatusView.tsx              # Diagnostica rete, link ed errori
-    VirtualSoundcardView.tsx           # Virtual Soundcard AES67 (Tx/Rx, SAP, Integrazione Linux)
-    EventsView.tsx                     # Registro eventi
-    LinuxHostView.tsx                  # Interfacce, Packet Inspector e Preset XML
-    AddDeviceModal.tsx                 # Aggiunta manuale dispositivo
+    TopBar.tsx                         # Main navigation bar
+    RoutingMatrix.tsx                  # Tx/Rx crosspoint matrix
+    ClockStatusView.tsx                # PTPv2 / BMCA status view
+    DeviceInfoView.tsx                 # Device table and quick actions
+    DeviceViewModal.tsx                # Detailed per-device configuration
+    NetworkStatusView.tsx              # Network diagnostics, link status, and errors
+    VirtualSoundcardView.tsx           # AES67 Virtual Soundcard (Tx/Rx, SAP, Linux Integration)
+    EventsView.tsx                     # Event log
+    LinuxHostView.tsx                  # Interfaces, Packet Inspector, and XML Presets
+    AddDeviceModal.tsx                 # Manual device addition modal
   server/
-    virtualSoundcardService.ts         # Motore Node.js RTP/SAP AES67 e bridge ARC/ConMon
+    virtualSoundcardService.ts         # Node.js AES67 RTP/SAP engine and ARC/ConMon bridge
   utils/
-    danteWire.ts                       # Codec binari ARC/ConMon/mDNS e validatori condivisi
-    danteProtocol.ts                   # Wrapper/log per Packet Inspector
-    danteEngine.ts                     # Risoluzione routing, BMCA, banda, XML e comandi Linux
-    aes67Engine.ts                     # Codec RTP/SAP/SDP, meter PCM, jitter e generatori config Linux
-    *.test.ts                          # Suite di test node:test
+    danteWire.ts                       # Shared ARC/ConMon/mDNS binary codecs and validators
+    danteProtocol.ts                   # Packet Inspector wrappers and logging
+    danteEngine.ts                     # Routing resolution, BMCA, bandwidth, XML, and Linux commands
+    aes67Engine.ts                     # RTP/SAP/SDP codecs, PCM metering, jitter, and config generators
 ```
 
 ---
 
-## Sicurezza e Validazione
+## Security & Validation
 
-- Nessun forwarding UDP arbitrario: il server applica una allowlist rigida di opcode ARC e valida ogni parametro (nomi RFC, etichette senza `@`, sample rate, encoding, latenze, PIN 4 cifre, porte `1024–65535`).
-- Destinazioni di rete consentite:
-  - **Unicast Dante ARC / ConMon:** solo LAN privata RFC1918 (`10.x`, `172.16–31.x`, `192.168.x`), link-local Dante (`169.254.x.x` escluso `169.254.169.254`) e loopback (`127.0.0.1`).
-  - **Multicast AES67 / Dante:** solo `239.x.x.x`.
-  - IP pubblici, `0.0.0.0`, broadcast e endpoint di metadati cloud vengono rifiutati con `HTTP 400`.
-- Nessuna esecuzione tramite shell stringhe: i tool di sistema vengono invocati solo con `execFile` e argomenti fissi sanitizzati.
+- No arbitrary UDP forwarding: the server enforces a strict ARC opcode allowlist and validates every parameter (RFC device names, channel labels without `@`, sample rates, encodings, latencies, 4-digit PINs, ports `1024–65535`).
+- Allowed network destinations:
+  - **Dante ARC / ConMon Unicast:** private RFC1918 LAN (`10.x`, `172.16–31.x`, `192.168.x`), Dante link-local (`169.254.x.x` excluding `169.254.169.254`), and loopback (`127.0.0.1`).
+  - **AES67 / Dante Multicast:** `239.x.x.x` only.
+  - Public IPs, `0.0.0.0`, broadcast addresses, and cloud metadata endpoints are rejected with `HTTP 400`.
+- No shell-string command execution: system tools are invoked only via `execFile` with fixed, sanitized arguments.
 
 ---
 
-## Note sull'Uso Reale su Hardware Linux
+## Notes on Real Linux Hardware Usage
 
-- **DAW Linux (Reaper, Ardour, Carla):** il motore interno gestisce il trasporto RTP/SAP AES67 in userspace; per esporre una vera scheda audio di sistema è necessario installare in locale il file generato per **PipeWire** (`~/.config/pipewire/pipewire.conf.d/50-aes67-vsoundcard.conf`) oppure il driver kernel **RAVENNA/AES67 ALSA** (`aes67-linux-daemon`).
-- **Compatibilità hardware Dante:** poiché il protocollo Dante ARC/ConMon non è ufficialmente pubblico, i primi test con hardware fisico di produttori specifici possono richiedere piccoli adattamenti di opcode in base alla versione firmware.
+- **Linux DAWs (Reaper, Ardour, Carla):** the built-in engine handles AES67 RTP/SAP transport in userspace; to expose a real system audio device, install the generated **PipeWire** config (`~/.config/pipewire/pipewire.conf.d/50-aes67-vsoundcard.conf`) locally or use the **RAVENNA/AES67 ALSA** kernel driver (`aes67-linux-daemon`).
+- **Dante Hardware Compatibility:** because the Dante ARC/ConMon protocol is not officially public, initial integration with physical hardware from specific manufacturers may require minor opcode adjustments depending on firmware version.
 
-Pull requests are welcome. One fix or one feature per PR, built and tested 
+Pull requests are welcome. One fix or one feature per PR.
