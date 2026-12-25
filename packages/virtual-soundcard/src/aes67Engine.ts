@@ -4,7 +4,7 @@
  * Safe to share directly between Node.js backend (server.ts), browser UI, and node:test.
  */
 
-import { isAllowedDanteTargetIp, isAllowedMulticastIpv4, isStrictIpv4, isValidDanteLabel } from './danteWire.ts';
+import { isAllowedDanteTargetIp, isAllowedMulticastIpv4, isStrictIpv4, isValidDanteLabel } from './internal/danteWireLite.ts';
 
 export type Aes67SampleRate = 48000 | 96000;
 export type Aes67Encoding = 'L24' | 'L16';

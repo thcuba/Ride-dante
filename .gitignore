@@ -2,6 +2,7 @@ node_modules/
 build/
 build-win/
 build-linux/
+build-archive/
 dist/
 coverage/
 .DS_Store

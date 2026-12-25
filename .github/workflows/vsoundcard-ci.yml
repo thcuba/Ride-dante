@@ -1,0 +1,119 @@
+name: Virtual Soundcard Standalone CI & Package
+
+on:
+  push:
+    branches: ['main', 'master']
+    paths:
+      - 'packages/virtual-soundcard/**'
+      - '.github/workflows/vsoundcard-ci.yml'
+  pull_request:
+    paths:
+      - 'packages/virtual-soundcard/**'
+      - '.github/workflows/vsoundcard-ci.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Archive version (e.g. 1.0.0)'
+        required: false
+        default: '1.0.0'
+  workflow_call:
+    inputs:
+      version:
+        description: 'Archive version (e.g. 1.0.0)'
+        required: false
+        default: '1.0.0'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-vsoundcard:
+    name: Build & Verify Standalone Virtual Soundcard
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Resolve and validate version
+        id: ver
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${INPUT_VERSION}" ]]; then
+            RAW="${INPUT_VERSION#v}"
+          else
+            RAW="$(node -e "import('fs').then(fs => console.log(JSON.parse(fs.readFileSync('packages/virtual-soundcard/package.json', 'utf8')).version))")"
+          fi
+          if [[ ! "${RAW}" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid version: ${RAW}" >&2
+            exit 1
+          fi
+          echo "version=${RAW}" >> "${GITHUB_OUTPUT}"
+
+      - name: Verify zero external imports (isolation gate)
+        run: node packages/virtual-soundcard/scripts/check-isolation.mjs
+
+      - name: Install standalone dependencies
+        working-directory: packages/virtual-soundcard
+        run: npm install --no-audit --no-fund
+
+      - name: TypeScript check
+        working-directory: packages/virtual-soundcard
+        run: npm run lint
+
+      - name: Unit tests
+        working-directory: packages/virtual-soundcard
+        run: npm test
+
+      - name: Build standalone web console
+        working-directory: packages/virtual-soundcard
+        run: npm run build
+
+      - name: Create release archive + SHA-256
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        shell: bash
+        run: bash packages/virtual-soundcard/scripts/package-archive.sh "${VERSION}"
+
+      - name: Smoke test extracted standalone archive outside repo
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+          tar -xzf "packages/virtual-soundcard/build-archive/out/aes67-virtual-soundcard-${VERSION}.tar.gz" -C "${TMP_DIR}"
+          cd "${TMP_DIR}/aes67-virtual-soundcard-${VERSION}"
+          npm install --omit=dev --no-audit --no-fund
+          VSOUNDCARD_PORT=3012 VSOUNDCARD_HOST=127.0.0.1 node src/standaloneServer.ts &
+          SERVER_PID=$!
+          trap 'kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${TMP_DIR}"' EXIT
+          for _ in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:3012/api/health | grep -q '"uiAvailable":true'; then
+              break
+            fi
+            sleep 0.5
+          done
+          curl -sf http://127.0.0.1:3012/api/health | grep -q '"module":"aes67-virtual-soundcard"'
+          curl -sf http://127.0.0.1:3012/api/vsoundcard/status | grep -q '"running":false'
+          curl -sf http://127.0.0.1:3012/ | grep -q 'AES67 Virtual Soundcard'
+          kill "${SERVER_PID}" 2>/dev/null || true
+
+      - name: Upload standalone Virtual Soundcard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AES67-Virtual-Soundcard-standalone
+          path: |
+            packages/virtual-soundcard/build-archive/out/*.tar.gz
+            packages/virtual-soundcard/build-archive/out/*.sha256
+          retention-days: 30

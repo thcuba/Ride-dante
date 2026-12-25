@@ -50,9 +50,9 @@ import {
   type DiscoveredMdnsService,
 } from './src/utils/danteWire.ts';
 import {
-  validateVirtualSoundcardConfig,
+  createVirtualSoundcardRouter,
   virtualSoundcardManager,
-} from './src/server/virtualSoundcardService.ts';
+} from './packages/virtual-soundcard/src/routes.ts';
 import {
   commandExistsOnPlatform,
   formatMissingHostToolNotes,
@@ -1464,66 +1464,8 @@ app.post('/api/dante/arc-send', async (req, res) => {
   });
 });
 
-// Virtual Soundcard + AES67 (RTP L16/L24 + SAP/SDP UDP 9875 + optional Dante ARC bridge)
-app.get('/api/vsoundcard/status', async (_req, res) => {
-  try {
-    const status = await virtualSoundcardManager.getStatus();
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
-app.post('/api/vsoundcard/config', async (req, res) => {
-  const checked = validateVirtualSoundcardConfig(req.body?.config ?? req.body);
-  if (!checked.ok) {
-    res.status(400).json({ error: checked.error });
-    return;
-  }
-  try {
-    const status = await virtualSoundcardManager.updateConfig(checked.config);
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
-app.post('/api/vsoundcard/start', async (req, res) => {
-  const checked = validateVirtualSoundcardConfig(req.body?.config ?? req.body);
-  if (!checked.ok) {
-    res.status(400).json({ error: checked.error });
-    return;
-  }
-  try {
-    const status = await virtualSoundcardManager.start(checked.config);
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
-app.post('/api/vsoundcard/stop', async (_req, res) => {
-  try {
-    const status = await virtualSoundcardManager.stop();
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
-app.post('/api/vsoundcard/sap-announce', async (_req, res) => {
-  try {
-    const status = await virtualSoundcardManager.sendOneShotSapProbe();
-    res.json(status);
-  } catch (err) {
-    res.status(500).json({ error: (err as Error).message });
-  }
-});
-
-app.delete('/api/vsoundcard/discovered', (_req, res) => {
-  virtualSoundcardManager.clearDiscovered();
-  res.json({ ok: true });
-});
+// Standalone Virtual Soundcard + AES67 module mounted at /api/vsoundcard
+app.use('/api/vsoundcard', createVirtualSoundcardRouter());
 
 async function startServer() {
   if (!isProduction) {

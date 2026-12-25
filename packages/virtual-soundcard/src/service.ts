@@ -11,7 +11,7 @@ import {
   canInspectProcModules,
   commandExistsOnPlatform,
   isWindowsPlatform,
-} from './platform.ts';
+} from './internal/platformLite.ts';
 import {
   AES67_ALLOWED_ENCODINGS,
   AES67_ALLOWED_PACKET_TIMES_MS,
@@ -57,7 +57,7 @@ import {
   type VirtualSoundcardConfig,
   type VirtualStreamStats,
   type VirtualTxStreamConfig,
-} from '../utils/aes67Engine.ts';
+} from './aes67Engine.ts';
 import {
   ARC_OPCODES,
   CONMON_HEADER,
@@ -67,7 +67,7 @@ import {
   isAllowedDanteTargetIp,
   isAllowedMulticastIpv4,
   isValidDanteLabel,
-} from '../utils/danteWire.ts';
+} from './internal/danteWireLite.ts';
 
 
 
@@ -1143,16 +1143,21 @@ class VirtualSoundcardManager {
             break;
           }
           case ARC_OPCODES.ADD_SUBSCRIPTION: {
-            if (msg.length < 18) {
+            if (msg.length < 16) {
               reply = makeArcReply(hdr.sequenceId, hdr.opcode, 0x0002);
               break;
             }
-            const rxId = msg.readUInt16BE(12);
-            const chOff = msg.readUInt16BE(14);
-            const devOff = msg.readUInt16BE(16);
+            const rxId = msg.readUInt16BE(10);
+            const chOff = msg.readUInt16BE(12);
+            const devOff = msg.readUInt16BE(14);
             const txChannelLabel = readCString(msg, chOff);
             const txDeviceName = readCString(msg, devOff);
-            if (rxId >= 1 && rxId <= this.arcRxLabels.length && txChannelLabel && txDeviceName) {
+            if (
+              rxId >= 1 &&
+              rxId <= this.arcRxLabels.length &&
+              isValidDanteLabel(txChannelLabel) &&
+              isValidDanteLabel(txDeviceName)
+            ) {
               this.arcSubscriptions.set(rxId, { txChannelLabel, txDeviceName });
               reply = makeArcReply(hdr.sequenceId, hdr.opcode, 0x0001);
             } else {
@@ -1161,14 +1166,18 @@ class VirtualSoundcardManager {
             break;
           }
           case ARC_OPCODES.CLEAR_SUBSCRIPTION: {
-            const rxId = msg.length >= 14 ? msg.readUInt16BE(12) : 0;
-            this.arcSubscriptions.delete(rxId);
-            reply = makeArcReply(hdr.sequenceId, hdr.opcode, 0x0001);
+            const rxId = msg.length >= 12 ? msg.readUInt16BE(10) : 0;
+            if (rxId >= 1 && rxId <= this.arcRxLabels.length) {
+              this.arcSubscriptions.delete(rxId);
+              reply = makeArcReply(hdr.sequenceId, hdr.opcode, 0x0001);
+            } else {
+              reply = makeArcReply(hdr.sequenceId, hdr.opcode, 0x0002);
+            }
             break;
           }
           case ARC_OPCODES.SET_TX_CHANNEL_NAME: {
-            const chId = msg.length >= 14 ? msg.readUInt16BE(12) : 0;
-            const label = readCString(msg, 16);
+            const chId = msg.length >= 12 ? msg.readUInt16BE(10) : 0;
+            const label = msg.length >= 13 ? readCString(msg, 12) : '';
             if (chId >= 1 && chId <= this.arcTxLabels.length && isValidDanteLabel(label)) {
               this.arcTxLabels[chId - 1] = label;
               reply = makeArcReply(hdr.sequenceId, hdr.opcode, 0x0001);
@@ -1178,8 +1187,8 @@ class VirtualSoundcardManager {
             break;
           }
           case ARC_OPCODES.SET_RX_CHANNEL_NAME: {
-            const chId = msg.length >= 14 ? msg.readUInt16BE(12) : 0;
-            const label = readCString(msg, 16);
+            const chId = msg.length >= 12 ? msg.readUInt16BE(10) : 0;
+            const label = msg.length >= 13 ? readCString(msg, 12) : '';
             if (chId >= 1 && chId <= this.arcRxLabels.length && isValidDanteLabel(label)) {
               this.arcRxLabels[chId - 1] = label;
               reply = makeArcReply(hdr.sequenceId, hdr.opcode, 0x0001);

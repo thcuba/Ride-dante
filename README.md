@@ -126,7 +126,8 @@ The final executable is written to `build-win/out/DanteControlLinux-Setup-<versi
 
 | Workflow | Trigger | Output |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | Push to `main`/`master` and PRs | TypeScript lint, production build, and script validation on Linux and Windows |
+| `.github/workflows/ci.yml` | Push to `main`/`master` and PRs | TypeScript lint, isolation check, production build, and script validation on Linux and Windows |
+| `.github/workflows/vsoundcard-ci.yml` | Changes to `packages/virtual-soundcard/**`, manual, or `workflow_call` | Standalone Virtual Soundcard build, isolation verification, and `aes67-virtual-soundcard-<v>.tar.gz` + `.sha256` |
 | `.github/workflows/build-linux.yml` | Manual (`workflow_dispatch`) or `workflow_call` | `dante-control-linux-<v>-linux-x64.tar.gz` archive + `.sha256` |
 | `.github/workflows/build-windows-installer.yml` | Manual (`workflow_dispatch`) or `workflow_call` | `DanteControlLinux-Setup-<v>-x64.exe` installer + `.sha256` |
 | `.github/workflows/release.yml` | Tag push `v*` (e.g., `v1.0.0`) | Runs both builds and publishes a GitHub Release with artifacts and checksums |
@@ -170,6 +171,23 @@ deploy/windows/                        # Inno Setup (.iss) script, PowerShell la
 scripts/
   install-linux-deps.sh                # Multi-distro Linux dependency installer + build script
   build-windows-installer.ps1          # Packaging + Inno Setup compilation for Windows
+packages/
+  virtual-soundcard/                   # Self-contained AES67 Virtual Soundcard package (zero external imports)
+    package.json                       # Standalone manifest and scripts (build, start, pack:archive)
+    vite.config.ts                     # Standalone web console Vite config
+    scripts/
+      check-isolation.mjs              # Verifies zero imports escape the package
+      package-archive.sh               # Produces standalone .tar.gz + .sha256 archive
+    src/
+      index.ts                         # Backend/engine public barrel export
+      routes.ts                        # Reusable Express router (/api/vsoundcard)
+      service.ts                       # Node.js AES67 RTP/SAP engine and ARC/ConMon bridge
+      standaloneServer.ts              # Standalone server serving API and built UI (port 3001)
+      StandaloneApp.tsx                # Independent 3-zone studio shell with dual theme
+      aes67Engine.ts                   # RTP/SAP/SDP codecs, PCM metering, jitter, ASIO & config generators
+      VirtualSoundcardView.tsx         # Exportable UI view (supports optional apiBaseUrl)
+      types.ts                         # Internal HostNetworkInterface definition
+      internal/                        # Duplicated minimal wire and platform helpers
 src/
   App.tsx                              # Network state, ConMon polling, ARC dispatch, toasts, and navigation
   types/dante.ts                       # Shared types
@@ -180,17 +198,13 @@ src/
     DeviceInfoView.tsx                 # Device table and quick actions
     DeviceViewModal.tsx                # Detailed per-device configuration
     NetworkStatusView.tsx              # Network diagnostics, link status, and errors
-    VirtualSoundcardView.tsx           # AES67 Virtual Soundcard (Tx/Rx, SAP, Linux Integration)
     EventsView.tsx                     # Event log
     LinuxHostView.tsx                  # Interfaces, Packet Inspector, and XML Presets
     AddDeviceModal.tsx                 # Manual device addition modal
-  server/
-    virtualSoundcardService.ts         # Node.js AES67 RTP/SAP engine and ARC/ConMon bridge
   utils/
     danteWire.ts                       # Shared ARC/ConMon/mDNS binary codecs and validators
     danteProtocol.ts                   # Packet Inspector wrappers and logging
     danteEngine.ts                     # Routing resolution, BMCA, bandwidth, XML, and Linux commands
-    aes67Engine.ts                     # RTP/SAP/SDP codecs, PCM metering, jitter, and config generators
 ```
 
 ---

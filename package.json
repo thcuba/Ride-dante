@@ -5,8 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
+    "dev:vsoundcard": "tsx packages/virtual-soundcard/src/standaloneServer.ts",
     "build": "vite build",
+    "build:vsoundcard": "npm --prefix packages/virtual-soundcard run build",
+    "check:vsoundcard": "node packages/virtual-soundcard/scripts/check-isolation.mjs",
     "start": "node server.ts",
+    "start:vsoundcard": "node packages/virtual-soundcard/src/standaloneServer.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"

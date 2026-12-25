@@ -38,8 +38,11 @@ jobs:
       - name: TypeScript lint
         run: npm run lint
 
+      - name: Verify Virtual Soundcard isolation
+        run: npm run check:vsoundcard
+
       - name: Unit tests
-        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts src/utils/aes67Engine.test.ts src/server/platform.test.ts src/utils/subnetScanner.test.ts
+        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts packages/virtual-soundcard/src/aes67Engine.test.ts packages/virtual-soundcard/src/internal/helpers.test.ts src/server/platform.test.ts src/utils/subnetScanner.test.ts
 
       - name: Production frontend build
         run: npm run build

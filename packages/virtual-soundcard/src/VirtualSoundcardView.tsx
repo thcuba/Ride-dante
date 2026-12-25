@@ -42,8 +42,8 @@ import {
   type VirtualSoundcardConfig,
   type VirtualStreamStats,
   type VirtualTxStreamConfig,
-} from '../utils/aes67Engine';
-import type { LinuxHostInterface } from '../types/dante';
+} from './aes67Engine';
+import type { HostNetworkInterface } from './types';
 
 interface VirtualSoundcardStatusPayload {
   running: boolean;
@@ -60,7 +60,8 @@ interface VirtualSoundcardStatusPayload {
 }
 
 interface VirtualSoundcardViewProps {
-  onSyncLocalBridge: (ip: string, arcPort: number, conmonPort: number) => void;
+  apiBaseUrl?: string;
+  onSyncLocalBridge?: (ip: string, arcPort: number, conmonPort: number) => void;
   onNotify: (message: string, severity?: 'info' | 'warning' | 'error') => void;
 }
 
@@ -118,12 +119,31 @@ function sourceLabel(src: Aes67SignalSource): string {
   }
 }
 
+function normalizeApiBaseUrl(raw?: string): string {
+  const trimmed = (raw ?? '').trim().replace(/\/+$/, '');
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    return parsed.origin;
+  } catch {
+    return '';
+  }
+}
+
 export function VirtualSoundcardView({
+  apiBaseUrl = '',
   onSyncLocalBridge,
   onNotify,
 }: VirtualSoundcardViewProps) {
+  const normalizedBaseUrl = useMemo(() => normalizeApiBaseUrl(apiBaseUrl), [apiBaseUrl]);
+  const apiUrl = useCallback(
+    (path: string) => `${normalizedBaseUrl}${path}`,
+    [normalizedBaseUrl]
+  );
+
   const [innerTab, setInnerTab] = useState<InnerTab>('streams');
-  const [interfaces, setInterfaces] = useState<LinuxHostInterface[]>([]);
+  const [interfaces, setInterfaces] = useState<HostNetworkInterface[]>([]);
   const [config, setConfig] = useState<VirtualSoundcardConfig>(() =>
     createDefaultVirtualSoundcardConfig('127.0.0.1', 'lo')
   );
@@ -150,7 +170,7 @@ export function VirtualSoundcardView({
 
   const pollStatus = useCallback(async (syncConfig = false) => {
     try {
-      const res = await fetch('/api/vsoundcard/status');
+      const res = await fetch(apiUrl('/api/vsoundcard/status'));
       if (!res.ok) return;
       const data = (await res.json()) as VirtualSoundcardStatusPayload;
       setStatus(data);
@@ -161,15 +181,15 @@ export function VirtualSoundcardView({
     } catch {
       // Transient fetch errors ignored during background poll
     }
-  }, []);
+  }, [apiUrl]);
 
   useEffect(() => {
     void pollStatus(true);
-    fetch('/api/network/interfaces')
+    fetch(apiUrl('/api/network/interfaces'))
       .then((r) => (r.ok ? r.json() : null))
       .then((data) => {
         if (data && Array.isArray(data.interfaces)) {
-          setInterfaces(data.interfaces as LinuxHostInterface[]);
+          setInterfaces(data.interfaces as HostNetworkInterface[]);
         }
       })
       .catch(() => {
@@ -179,7 +199,7 @@ export function VirtualSoundcardView({
       void pollStatus(false);
     }, 1000);
     return () => window.clearInterval(id);
-  }, [pollStatus]);
+  }, [apiUrl, pollStatus]);
 
   const txStatsById = useMemo(() => {
     const map = new Map<string, VirtualStreamStats>();
@@ -252,7 +272,7 @@ export function VirtualSoundcardView({
     setBusy(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/vsoundcard/start', {
+      const res = await fetch(apiUrl('/api/vsoundcard/start'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ config: targetCfg }),
@@ -283,12 +303,20 @@ export function VirtualSoundcardView({
     setBusy(true);
     setErrorMsg(null);
     try {
-      const res = await fetch('/api/vsoundcard/stop', { method: 'POST' });
-      const data = await res.json();
-      if (res.ok) {
-        setStatus(data);
-        onNotify('Virtual Soundcard arrestata (SAP delete inviato).', 'info');
+      const res = await fetch(apiUrl('/api/vsoundcard/stop'), { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data) {
+        const msg = data?.error || 'Errore arresto Virtual Soundcard.';
+        setErrorMsg(msg);
+        onNotify(msg, 'error');
+        return;
       }
+      setStatus(data);
+      onNotify('Virtual Soundcard arrestata (SAP delete inviato).', 'info');
+    } catch (err) {
+      const msg = (err as Error).message || 'Impossibile contattare il server.';
+      setErrorMsg(msg);
+      onNotify(msg, 'error');
     } finally {
       setBusy(false);
     }
@@ -300,7 +328,7 @@ export function VirtualSoundcardView({
       await handleStart(nextCfg);
     } else {
       try {
-        const res = await fetch('/api/vsoundcard/config', {
+        const res = await fetch(apiUrl('/api/vsoundcard/config'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ config: nextCfg }),
@@ -313,26 +341,37 @@ export function VirtualSoundcardView({
         setErrorMsg(null);
         setStatus(data);
       } catch {
-        // ignore offline save error
+        setErrorMsg('Impossibile salvare la configurazione: server non raggiungibile.');
       }
     }
   };
 
   const handleSapAnnounce = async () => {
     try {
-      const res = await fetch('/api/vsoundcard/sap-announce', { method: 'POST' });
-      if (res.ok) {
-        setStatus(await res.json());
-        onNotify('Annuncio SAP/SDP inviato su UDP 9875.', 'info');
+      const res = await fetch(apiUrl('/api/vsoundcard/sap-announce'), { method: 'POST' });
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        onNotify(errData?.error || 'Errore invio annuncio SAP.', 'warning');
+        return;
       }
+      setStatus(await res.json());
+      onNotify('Annuncio SAP/SDP inviato su UDP 9875.', 'info');
     } catch {
       onNotify('Errore invio annuncio SAP.', 'warning');
     }
   };
 
   const handleClearDiscovered = async () => {
-    await fetch('/api/vsoundcard/discovered', { method: 'DELETE' });
-    await pollStatus(false);
+    try {
+      const res = await fetch(apiUrl('/api/vsoundcard/discovered'), { method: 'DELETE' });
+      if (!res.ok) {
+        onNotify('Errore azzeramento stream SAP scoperti.', 'warning');
+        return;
+      }
+      await pollStatus(false);
+    } catch {
+      onNotify('Errore di rete durante la pulizia degli stream SAP.', 'warning');
+    }
   };
 
   const handleAddTxStream = () => {
@@ -458,7 +497,7 @@ export function VirtualSoundcardView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {status?.arcBridgeActive && (
+          {status?.arcBridgeActive && onSyncLocalBridge && (
             <button
               type="button"
               onClick={() => onSyncLocalBridge(config.bindIp, config.danteArcPort, config.danteConmonPort)}
@@ -1419,6 +1458,14 @@ export function VirtualSoundcardView({
           </div>
 
           {[
+            {
+              key: 'standalone',
+              title: 'Avvio pacchetto standalone (processo e UI separati su porta 3001)',
+              filename: 'start-vsoundcard.sh',
+              content:
+                '# Avvio indipendente del pacchetto Virtual Soundcard (senza Dante Control Linux):\ncd packages/virtual-soundcard\nnpm install\nnpm run build\nnpm run start\n\n# Oppure con porta/host personalizzati:\nVSOUNDCARD_PORT=3001 VSOUNDCARD_HOST=127.0.0.1 npm run start\n\n# Creazione archivio distribuibile (.tar.gz + .sha256):\nnpm run pack:archive\n',
+              mime: 'text/plain',
+            },
             {
               key: 'pipewire',
               title: 'PipeWire Virtual Soundcard AES67 (50-aes67-vsoundcard.conf)',

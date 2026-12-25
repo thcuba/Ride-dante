@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Moon, Plus, Sun, X } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { RoutingMatrix } from './components/RoutingMatrix';
@@ -8,9 +8,14 @@ import { NetworkStatusView } from './components/NetworkStatusView';
 import { SubnetDiscoveryView } from './components/SubnetDiscoveryView';
 import { EventsView } from './components/EventsView';
 import { LinuxHostView } from './components/LinuxHostView';
-import { VirtualSoundcardView } from './components/VirtualSoundcardView';
 import { DeviceViewModal, type DeviceViewSubTab } from './components/DeviceViewModal';
 import { AddDeviceModal } from './components/AddDeviceModal';
+
+const VirtualSoundcardView = lazy(() =>
+  import('../packages/virtual-soundcard/src/VirtualSoundcardView').then((m) => ({
+    default: m.VirtualSoundcardView,
+  }))
+);
 import type {
   AppTab,
   CrosspointSyncState,
@@ -1416,17 +1421,26 @@ export default function App() {
         )}
 
         {activeTab === 'vsoundcard' && (
-          <VirtualSoundcardView
-            onSyncLocalBridge={(ip, arcPort, conmonPort) => {
-              void handleSyncSingleDevice(ip, arcPort, conmonPort).then((res) => {
-                if (res.ok) setActiveTab('routing');
-              });
-            }}
-            onNotify={(message, severity = 'info') => {
-              addEvent('Virtual Soundcard', 'AES67', message, severity);
-              showToast(message, severity === 'info' ? 'ok' : 'warn');
-            }}
-          />
+          <Suspense
+            fallback={
+              <div className="py-16 text-center text-[13px] text-slate-500 dark:text-slate-400">
+                Caricamento modulo Virtual Soundcard...
+              </div>
+            }
+          >
+            <VirtualSoundcardView
+              apiBaseUrl={import.meta.env.VITE_VSOUNDCARD_API_BASE_URL}
+              onSyncLocalBridge={(ip, arcPort, conmonPort) => {
+                void handleSyncSingleDevice(ip, arcPort, conmonPort).then((res) => {
+                  if (res.ok) setActiveTab('routing');
+                });
+              }}
+              onNotify={(message, severity = 'info') => {
+                addEvent('Virtual Soundcard', 'AES67', message, severity);
+                showToast(message, severity === 'info' ? 'ok' : 'warn');
+              }}
+            />
+          </Suspense>
         )}
 
         {activeTab === 'events' && (

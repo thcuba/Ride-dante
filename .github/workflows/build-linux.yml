@@ -60,7 +60,7 @@ jobs:
         run: npm run lint
 
       - name: Run unit tests
-        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts src/utils/aes67Engine.test.ts src/server/platform.test.ts src/utils/subnetScanner.test.ts
+        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts packages/virtual-soundcard/src/aes67Engine.test.ts packages/virtual-soundcard/src/internal/helpers.test.ts src/server/platform.test.ts src/utils/subnetScanner.test.ts
 
       - name: Build production frontend
         run: npm run build
@@ -83,9 +83,11 @@ jobs:
           mkdir -p "${STAGE}" "${OUT}"
 
           cp -r dist server.ts package.json README.md Dockerfile docker-compose.yml "${STAGE}/"
-          mkdir -p "${STAGE}/src" "${STAGE}/deploy" "${STAGE}/scripts"
+          mkdir -p "${STAGE}/src" "${STAGE}/packages/virtual-soundcard" "${STAGE}/deploy" "${STAGE}/scripts"
           cp -r src/server src/utils src/types "${STAGE}/src/"
-          find "${STAGE}/src" -type f -name '*.test.ts' -delete
+          cp packages/virtual-soundcard/package.json "${STAGE}/packages/virtual-soundcard/"
+          cp -r packages/virtual-soundcard/src "${STAGE}/packages/virtual-soundcard/src"
+          find "${STAGE}/src" "${STAGE}/packages" -type f -name '*.test.ts' -delete
           cp deploy/aes67-ptp4l.cfg.template deploy/50-aes67-vsoundcard.conf.template deploy/dante-control-linux.service.template "${STAGE}/deploy/"
           cp scripts/install-linux-deps.sh scripts/virtual-dante-network.ts "${STAGE}/scripts/"
           chmod +x "${STAGE}/scripts/install-linux-deps.sh"

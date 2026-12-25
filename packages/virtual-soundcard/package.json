@@ -1,0 +1,43 @@
+{
+  "name": "aes67-virtual-soundcard",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Standalone AES67 RTP/SAP Virtual Soundcard with optional Dante ARC/ConMon bridge and ASIO bridge configuration console.",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./ui": "./src/VirtualSoundcardView.tsx",
+    "./routes": "./src/routes.ts"
+  },
+  "scripts": {
+    "dev": "tsx src/standaloneServer.ts",
+    "build": "npm run build:ui",
+    "build:ui": "vite build",
+    "start": "node src/standaloneServer.ts",
+    "lint": "tsc --noEmit",
+    "check:isolation": "node scripts/check-isolation.mjs",
+    "test": "tsx --test src/aes67Engine.test.ts src/internal/helpers.test.ts",
+    "pack:archive": "bash scripts/package-archive.sh"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "lucide-react": "^0.546.0",
+    "react": "^19.0.1",
+    "react-dom": "^19.0.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.3",
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.14.0",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.1.1",
+    "tailwindcss": "^4.3.3",
+    "tsx": "^4.21.0",
+    "typescript": "^7.0.2",
+    "vite": "^8.3.0"
+  }
+}
