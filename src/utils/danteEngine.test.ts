@@ -7,12 +7,16 @@ import {
   classifySignalDot,
   computeClockStates,
   computeDiagonalPatchTargets,
+  computeMatrixFilterCounts,
+  computeNextGridCoord,
   detectSubnetMismatches,
   exportPresetXml,
   generateLinuxCommands,
   generateNextMulticastAddress,
   parsePresetXml,
   resolveAllSubscriptions,
+  subscriptionMatchesMatrixFilter,
+  summarizeDevicePairs,
   validateChannelLabel,
   validateDeviceName,
   validateIpv4,
@@ -273,3 +277,58 @@ test('classifySignalDot maps real dBFS telemetry and fallback connection states'
   assert.equal(classifySignalDot(undefined, false), 'off');
 });
 
+test('computeMatrixFilterCounts and subscriptionMatchesMatrixFilter classify statuses accurately', () => {
+  const subs = [
+    { status: 'connected' as const },
+    { status: 'connected' as const },
+    { status: 'multicast' as const },
+    { status: 'sample_rate_mismatch' as const },
+    { status: 'unresolved' as const },
+    { status: 'flow_limit_exceeded' as const },
+  ];
+  assert.deepEqual(computeMatrixFilterCounts(subs), {
+    all: 6,
+    connected: 2,
+    multicast: 1,
+    issues: 3,
+  });
+  assert.equal(subscriptionMatchesMatrixFilter(undefined, 'all'), true);
+  assert.equal(subscriptionMatchesMatrixFilter(undefined, 'connected'), false);
+  assert.equal(subscriptionMatchesMatrixFilter(subs[0], 'connected'), true);
+  assert.equal(subscriptionMatchesMatrixFilter(subs[2], 'multicast'), true);
+  assert.equal(subscriptionMatchesMatrixFilter(subs[3], 'issues'), true);
+  assert.equal(subscriptionMatchesMatrixFilter(subs[4], 'issues'), true);
+  assert.equal(subscriptionMatchesMatrixFilter(subs[5], 'issues'), true);
+  assert.equal(subscriptionMatchesMatrixFilter(subs[0], 'issues'), false);
+});
+
+test('summarizeDevicePairs aggregates unicast, multicast, and issue counts per pair', () => {
+  const devices = [
+    { id: 'tx1', name: 'Mixer-A' },
+    { id: 'rx1', name: 'Stagebox-1' },
+  ];
+  const summary = summarizeDevicePairs(devices, [
+    { rxDeviceId: 'rx1', txDeviceName: 'Mixer-A', status: 'connected' },
+    { rxDeviceId: 'rx1', txDeviceName: 'Mixer-A', status: 'multicast' },
+    { rxDeviceId: 'rx1', txDeviceName: 'Mixer-A', status: 'sample_rate_mismatch' },
+    { rxDeviceId: 'rx1', txDeviceName: 'Unknown-Node', status: 'unresolved' },
+  ]);
+  assert.deepEqual(summary.get('rx1::tx1'), {
+    total: 3,
+    multicast: 1,
+    issues: 1,
+  });
+  assert.equal(summary.size, 1);
+});
+
+test('computeNextGridCoord clamps arrow, Home, and End navigation within matrix bounds', () => {
+  assert.deepEqual(computeNextGridCoord(0, 0, 'up', 4, 5), { row: 0, col: 0 });
+  assert.deepEqual(computeNextGridCoord(0, 0, 'left', 4, 5), { row: 0, col: 0 });
+  assert.deepEqual(computeNextGridCoord(1, 2, 'down', 4, 5), { row: 2, col: 2 });
+  assert.deepEqual(computeNextGridCoord(1, 2, 'right', 4, 5), { row: 1, col: 3 });
+  assert.deepEqual(computeNextGridCoord(3, 4, 'down', 4, 5), { row: 3, col: 4 });
+  assert.deepEqual(computeNextGridCoord(3, 4, 'right', 4, 5), { row: 3, col: 4 });
+  assert.deepEqual(computeNextGridCoord(2, 3, 'home', 4, 5), { row: 2, col: 0 });
+  assert.deepEqual(computeNextGridCoord(2, 1, 'end', 4, 5), { row: 2, col: 4 });
+  assert.equal(computeNextGridCoord(0, 0, 'down', 0, 5), null);
+});

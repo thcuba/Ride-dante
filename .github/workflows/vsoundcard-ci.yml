@@ -13,15 +13,15 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Archive version (e.g. 1.0.0)'
+        description: 'Archive version (blank reads packages/virtual-soundcard/package.json)'
         required: false
-        default: '1.0.0'
+        default: ''
   workflow_call:
     inputs:
       version:
-        description: 'Archive version (e.g. 1.0.0)'
+        description: 'Archive version (blank reads packages/virtual-soundcard/package.json)'
         required: false
-        default: '1.0.0'
+        default: ''
         type: string
 
 permissions:
@@ -40,6 +40,10 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Assert Node.js >= 22.18.0
+        shell: bash
+        run: node -e "const [maj,min]=process.versions.node.split('.').map(Number); if(!(maj>22||(maj===22&&min>=18))){console.error('Node >= 22.18.0 required, got '+process.version); process.exit(1);}"
 
       - name: Resolve and validate version
         id: ver
@@ -95,19 +99,29 @@ jobs:
           tar -xzf "packages/virtual-soundcard/build-archive/out/aes67-virtual-soundcard-${VERSION}.tar.gz" -C "${TMP_DIR}"
           cd "${TMP_DIR}/aes67-virtual-soundcard-${VERSION}"
           npm install --omit=dev --no-audit --no-fund
-          VSOUNDCARD_PORT=3012 VSOUNDCARD_HOST=127.0.0.1 node src/standaloneServer.ts &
+          VSOUNDCARD_PORT=3012 VSOUNDCARD_HOST=127.0.0.1 node src/standaloneServer.ts >"${TMP_DIR}/server.log" 2>&1 &
           SERVER_PID=$!
-          trap 'kill "${SERVER_PID}" 2>/dev/null || true; rm -rf "${TMP_DIR}"' EXIT
+          trap 'kill "${SERVER_PID}" 2>/dev/null || true; wait "${SERVER_PID}" 2>/dev/null || true; rm -rf "${TMP_DIR}"' EXIT
+          READY=false
           for _ in $(seq 1 20); do
             if curl -sf http://127.0.0.1:3012/api/health | grep -q '"uiAvailable":true'; then
+              READY=true
               break
             fi
             sleep 0.5
           done
+          if [[ "${READY}" != "true" ]]; then
+            echo "Standalone server failed to become ready:" >&2
+            cat "${TMP_DIR}/server.log" >&2 || true
+            exit 1
+          fi
           curl -sf http://127.0.0.1:3012/api/health | grep -q '"module":"aes67-virtual-soundcard"'
           curl -sf http://127.0.0.1:3012/api/vsoundcard/status | grep -q '"running":false'
           curl -sf http://127.0.0.1:3012/ | grep -q 'AES67 Virtual Soundcard'
+          STATUS_404="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3012/api/nonexistent)"
+          test "${STATUS_404}" -eq 404
           kill "${SERVER_PID}" 2>/dev/null || true
+          wait "${SERVER_PID}" 2>/dev/null || true
 
       - name: Upload standalone Virtual Soundcard artifact
         uses: actions/upload-artifact@v4

@@ -66,7 +66,7 @@ export function formatMissingHostToolNotes(
       case 'ptp4l':
         return 'linuxptp (ptp4l) è disponibile solo su Linux: su Windows il monitoraggio clock avviene via protocollo PTP/ConMon dei dispositivi Dante.';
       case 'pipewire':
-        return 'PipeWire è disponibile solo su Linux: su Windows la Virtual Soundcard opera via transceiver RTP/SAP UDP integrato.';
+        return 'PipeWire è disponibile solo su Linux: su Windows usa il modulo separato Virtual Soundcard (RTP/SAP UDP).';
     }
   }
 

@@ -1,6 +1,6 @@
 # Dante Control Linux
 
-Web interface and Node.js/Linux backend inspired by **Dante Controller**, designed to configure and diagnose **Dante** audio networks (ARC `UDP 4440`, ConMon `UDP 8700`, Avahi/mDNS `UDP 5353`) and provide an integrated **AES67 Virtual Soundcard** (`RTP L16/L24`, `SAP/SDP UDP 9875`) with an optional Dante ARC/ConMon bridge.
+Web interface and Node.js/Linux backend inspired by **Dante Controller**, designed to configure and diagnose **Dante** audio networks (ARC `UDP 4440`, ConMon `UDP 8700`, Avahi/mDNS `UDP 5353`). The repository also hosts an independent, standalone **AES67 Virtual Soundcard** module (`packages/virtual-soundcard/`, port `3001`) that interoperates with the controller over real UDP (`ARC` / `ConMon`) when its bridge is enabled.
 
 > **No demo mode:** the application starts empty and operates exclusively on real UDP sockets, XML presets, or devices that are explicitly discovered or added.
 
@@ -23,12 +23,14 @@ Web interface and Node.js/Linux backend inspired by **Dante Controller**, design
   - **Packet Inspector:** direct ARC probe (`GET_DEVICE_NAME`), `Connect Node IP` (full ARC + ConMon sync), raw mDNS query (`_netaudio-arc._udp.local`), and hex dumps of TX/RX binary frames (`ARC`, `ConMon`, `mDNS`, `SAP/SDP`).
   - **XML Presets:** persistent storage in `.data/presets.json`, plus import and export of XML snapshots compatible with routing and multicast configurations.
 
-### 2. AES67 Virtual Soundcard (`Virtual Soundcard`)
+### 2. Standalone AES67 Virtual Soundcard (`packages/virtual-soundcard/`)
+The Virtual Soundcard is shipped as a completely decoupled standalone package with zero imports from the main app, its own Express server (port `3001`), its own web console, its own archive build, and its own CI workflow (`vsoundcard-ci.yml`).
+
 - **Real RFC-3550 RTP engine (`UDP`):** transmits and receives big-endian PCM packets (`L24` / `L16`, `48 kHz` / `96 kHz`, `ptime` `1 ms` / `0.25 ms`).
   - **Tx Streams:** selectable signal source between silence (`0 PCM`), `1 kHz (-20 dBFS)` reference sine tone, or `Pink Noise (-20 dBFS)`, with RFC-4566 SDP copy support.
   - **Rx Streams:** received/lost/out-of-order packet counters, RFC-3550 jitter (`µs`), measured bandwidth (`Mbps`), and **Peak/RMS dBFS levels computed from real PCM bytes**.
 - **SAP/SDP Announcements & Discovery (`UDP 9875`, `239.255.255.255`):** periodic RFC-2974 announcements, deletion packet (`T=1`) sent on stop, network stream decoding, and quick subscription via `Receive Stream`.
-- **Optional Dante ARC/ConMon Bridge (`:4440` / `:8700`):** exposes the virtual soundcard as a Dante node queryable from the **Routing** matrix (with all configured Tx/Rx channels and live ConMon levels).
+- **Optional Dante ARC/ConMon Bridge (`:4440` / `:8700`):** exposes the virtual soundcard as an external Dante node that `Dante Control Linux` can discover and route via real UDP (`Subnet Discovery` or `Connect Node IP` in `Linux Host`).
 - **Linux Integration:** automatic host detection for `pipewire`, `pw-cli`, `pactl`, `jackd`, `aplay`, `arecord`, `ptp4l`, and the `snd_aloop` and `ravenna_lkm` kernel modules, with export and download for:
   - `50-aes67-vsoundcard.conf` (`PipeWire` `module-rtp-sink` / `module-rtp-source`)
   - `aes67-daemon.json` (`aes67-linux-daemon` / RAVENNA ALSA kernel driver)
@@ -38,7 +40,7 @@ Web interface and Node.js/Linux backend inspired by **Dante Controller**, design
 
 ## Requirements
 
-- **Node.js** `>= 22` (native erasable TypeScript execution in production)
+- **Node.js** `>= 22.18.0` (native erasable TypeScript execution in production)
 - **Linux** recommended for `avahi-browse` discovery, LAN multicast sockets, `ptp4l`, and PipeWire/ALSA integration
 - Local HTTP port: `3000` (configurable via the `PORT` environment variable)
 
@@ -59,6 +61,10 @@ npm run lint
 # Build frontend for production and start the server
 npm run build
 npm run start
+
+# Optional: run the independent Virtual Soundcard module on http://localhost:3001
+npm run build:vsoundcard
+npm run start:vsoundcard
 ```
 
 ---
@@ -126,11 +132,11 @@ The final executable is written to `build-win/out/DanteControlLinux-Setup-<versi
 
 | Workflow | Trigger | Output |
 | --- | --- | --- |
-| `.github/workflows/ci.yml` | Push to `main`/`master` and PRs | TypeScript lint, isolation check, production build, and script validation on Linux and Windows |
-| `.github/workflows/vsoundcard-ci.yml` | Changes to `packages/virtual-soundcard/**`, manual, or `workflow_call` | Standalone Virtual Soundcard build, isolation verification, and `aes67-virtual-soundcard-<v>.tar.gz` + `.sha256` |
+| `.github/workflows/ci.yml` | Push to `main`/`master` and PRs | TypeScript lint, production build, and script validation for Dante Control Linux on Linux and Windows |
+| `.github/workflows/vsoundcard-ci.yml` | Changes to `packages/virtual-soundcard/**`, manual, or `workflow_call` | Independent Virtual Soundcard build, isolation verification, and `aes67-virtual-soundcard-<v>.tar.gz` + `.sha256` |
 | `.github/workflows/build-linux.yml` | Manual (`workflow_dispatch`) or `workflow_call` | `dante-control-linux-<v>-linux-x64.tar.gz` archive + `.sha256` |
 | `.github/workflows/build-windows-installer.yml` | Manual (`workflow_dispatch`) or `workflow_call` | `DanteControlLinux-Setup-<v>-x64.exe` installer + `.sha256` |
-| `.github/workflows/release.yml` | Tag push `v*` (e.g., `v1.0.0`) | Runs both builds and publishes a GitHub Release with artifacts and checksums |
+| `.github/workflows/release.yml` | Tag push `v*` (e.g., `v1.0.0`) | Runs Linux, Windows, and standalone Virtual Soundcard builds and publishes a GitHub Release with artifacts and checksums |
 
 > SmartScreen note: if the `.exe` installer is not signed with an Authenticode certificate, Windows Defender SmartScreen may show a warning on first launch.
 
@@ -150,19 +156,15 @@ The final executable is written to `build-win/out/DanteControlLinux-Setup-<versi
 | `POST` | `/api/dante/sync-device` | Full single-IP sync (ARC + ConMon) |
 | `POST` | `/api/dante/telemetry` | ConMon telemetry polling (`UDP 8700`) |
 | `POST` | `/api/dante/arc-send` | Send allowlist-validated binary ARC commands |
-| `GET` | `/api/vsoundcard/status` | Live AES67 engine status, Tx/Rx metrics, SAP discovery, and host tools |
-| `POST` | `/api/vsoundcard/config` | Save and validate Virtual Soundcard configuration |
-| `POST` | `/api/vsoundcard/start` | Start RTP/SAP transceiver (+ optional ARC/ConMon bridge) |
-| `POST` | `/api/vsoundcard/stop` | Send SAP delete and stop all sockets |
-| `POST` | `/api/vsoundcard/sap-announce` | Manual SAP/SDP announcement |
-| `DELETE` | `/api/vsoundcard/discovered` | Clear discovered SAP streams list |
+
+> The Virtual Soundcard HTTP API (`/api/vsoundcard/*`) is served exclusively by the standalone module (`packages/virtual-soundcard/src/standaloneServer.ts`, default port `3001`). See `packages/virtual-soundcard/README.md` for details.
 
 ---
 
 ## Project Structure
 
 ```text
-server.ts                              # Express server, Dante/AES67 routes, UDP sockets, and Vite middleware
+server.ts                              # Express server, Dante routes, UDP sockets, and Vite middleware
 Dockerfile                             # Node 22 image with Linux audio/network userspace tools
 docker-compose.yml                     # Quick start with network_mode: host
 deploy/                                # systemd, PipeWire AES67, and ptp4l templates

@@ -71,6 +71,8 @@ import {
 
 
 
+const METER_REFRESH_INTERVAL_MS = 25; // ~40 Hz studio meter update rate (avoids 1-4 kHz per-packet math)
+
 interface TxRuntime {
   cfg: VirtualTxStreamConfig;
   socket: dgram.Socket;
@@ -78,6 +80,8 @@ interface TxRuntime {
   timestamp: number;
   ssrc: number;
   nextSendNs: bigint;
+  intervalNs: bigint;
+  samplesPerCh: number;
   sessionId: string;
   sdp: string;
   msgIdHash: number;
@@ -88,7 +92,8 @@ interface TxRuntime {
   bitrateWindowStartMs: number;
   bitrateMbps: number;
   levels: ChannelLevelMeter[];
-  lastPacketAt?: string;
+  lastPacketMs?: number;
+  lastMeterMs: number;
   lastError?: string;
 }
 
@@ -107,7 +112,8 @@ interface RxRuntime {
   bitrateWindowStartMs: number;
   bitrateMbps: number;
   levels: ChannelLevelMeter[];
-  lastPacketAt?: string;
+  lastPacketMs?: number;
+  lastMeterMs: number;
   lastError?: string;
   active: boolean;
 }
@@ -518,7 +524,7 @@ class VirtualSoundcardManager {
       bitrateMbps: rt.bitrateMbps,
       active: this.running && !rt.lastError,
       lastError: rt.lastError,
-      lastPacketAt: rt.lastPacketAt,
+      lastPacketAt: rt.lastPacketMs !== undefined ? new Date(rt.lastPacketMs).toISOString() : undefined,
       sdp: rt.sdp,
       levels: rt.levels,
     }));
@@ -540,7 +546,7 @@ class VirtualSoundcardManager {
       bitrateMbps: rt.bitrateMbps,
       active: this.running && rt.active,
       lastError: rt.lastError,
-      lastPacketAt: rt.lastPacketAt,
+      lastPacketAt: rt.lastPacketMs !== undefined ? new Date(rt.lastPacketMs).toISOString() : undefined,
       levels: rt.levels,
     }));
 
@@ -791,6 +797,8 @@ class VirtualSoundcardManager {
         timestamp: 0,
         ssrc: (hashStringToMsgId(cfg.id) << 16) | 0xae67,
         nextSendNs: nowNs,
+        intervalNs: BigInt(Math.round(cfg.packetTimeMs * 1_000_000)),
+        samplesPerCh: samplesPerRtpPacket(cfg.sampleRate, cfg.packetTimeMs),
         sessionId: `${nowSec}${i + 1}`,
         sdp,
         msgIdHash: hashStringToMsgId(`${this.config.deviceName}:${cfg.id}`),
@@ -801,6 +809,7 @@ class VirtualSoundcardManager {
         bitrateWindowStartMs: Date.now(),
         bitrateMbps: estimatedAes67BitrateMbps(cfg.sampleRate, cfg.channels, cfg.encoding, cfg.packetTimeMs),
         levels: this.createSilentMeters(cfg.channels),
+        lastMeterMs: 0,
       };
 
       sock.on('error', (err) => {
@@ -836,9 +845,9 @@ class VirtualSoundcardManager {
         const currentNs = process.hrtime.bigint();
         const nowMs = Date.now();
         for (const rt of this.txRuntimes) {
-          const intervalNs = BigInt(Math.round(rt.cfg.packetTimeMs * 1_000_000));
-          const samplesPerCh = samplesPerRtpPacket(rt.cfg.sampleRate, rt.cfg.packetTimeMs);
+          const { intervalNs, samplesPerCh } = rt;
           let sent = 0;
+          let lastPayload: Uint8Array | null = null;
           while (currentNs >= rt.nextSendNs && sent < 16) {
             const pcm = generatePcmFrameSamples(
               samplesPerCh,
@@ -871,13 +880,20 @@ class VirtualSoundcardManager {
             rt.packets++;
             rt.bytes += packet.length;
             rt.bitrateWindowBytes += packet.length;
-            rt.lastPacketAt = new Date().toISOString();
-            // Compute real level meters from actual transmitted PCM payload bytes
+            rt.lastPacketMs = nowMs;
+            lastPayload = packet.subarray(12);
+          }
+
+          if (
+            lastPayload &&
+            (rt.lastMeterMs === 0 || nowMs - rt.lastMeterMs >= METER_REFRESH_INTERVAL_MS)
+          ) {
             rt.levels = measurePcmPayloadLevels(
-              packet.subarray(12),
+              lastPayload,
               rt.cfg.channels,
               rt.cfg.encoding
             );
+            rt.lastMeterMs = nowMs;
           }
 
           if (currentNs - rt.nextSendNs > intervalNs * 16n) {
@@ -915,6 +931,7 @@ class VirtualSoundcardManager {
           bitrateWindowStartMs: Date.now(),
           bitrateMbps: 0,
           levels: this.createSilentMeters(cfg.channels),
+          lastMeterMs: 0,
           active: false,
         };
         this.rxRuntimes.push(rt);
@@ -940,10 +957,11 @@ class VirtualSoundcardManager {
           if (decoded.header.payloadType !== cfg.payloadType) return;
 
           const nowMs = performance.now();
+          const nowWall = Date.now();
           rt.packets++;
           rt.bytes += msg.length;
           rt.bitrateWindowBytes += msg.length;
-          rt.lastPacketAt = new Date().toISOString();
+          rt.lastPacketMs = nowWall;
 
           if (rt.lastSeq !== null) {
             const delta = rtpSequenceDelta(decoded.header.sequenceNumber, rt.lastSeq);
@@ -970,16 +988,19 @@ class VirtualSoundcardManager {
           rt.transitSamples = jitter.transitSamples;
           rt.jitterUs = jitter.jitterUs;
 
-          const expectedBps = bytesPerSample(cfg.encoding);
-          if (decoded.payload.length >= cfg.channels * expectedBps) {
-            rt.levels = measurePcmPayloadLevels(decoded.payload, cfg.channels, cfg.encoding);
+          if (rt.lastMeterMs === 0 || nowWall - rt.lastMeterMs >= METER_REFRESH_INTERVAL_MS) {
+            const expectedBps = bytesPerSample(cfg.encoding);
+            if (decoded.payload.length >= cfg.channels * expectedBps) {
+              rt.levels = measurePcmPayloadLevels(decoded.payload, cfg.channels, cfg.encoding);
+              rt.lastMeterMs = nowWall;
+            }
           }
 
-          const elapsedWall = Date.now() - rt.bitrateWindowStartMs;
+          const elapsedWall = nowWall - rt.bitrateWindowStartMs;
           if (elapsedWall >= 1000) {
             rt.bitrateMbps = Number((((rt.bitrateWindowBytes * 8) / elapsedWall) / 1000).toFixed(3));
             rt.bitrateWindowBytes = 0;
-            rt.bitrateWindowStartMs = Date.now();
+            rt.bitrateWindowStartMs = nowWall;
           }
         });
 

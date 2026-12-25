@@ -247,9 +247,9 @@ if [[ -z "${NODE_BIN}" ]]; then
     exit 1
   fi
 else
-  NODE_MAJOR="$("${NODE_BIN}" -p 'Number(process.versions.node.split(".")[0])' 2>/dev/null || echo 0)"
-  if (( NODE_MAJOR < 22 )); then
-    warn "Versione Node.js rilevata: $("${NODE_BIN}" -v). Per 'npm run start' nativo su server.ts è richiesto Node.js >= 22."
+  NODE_OK="$("${NODE_BIN}" -p 'const [maj,min]=process.versions.node.split(".").map(Number); maj>22||(maj===22&&min>=18)' 2>/dev/null || echo false)"
+  if [[ "${NODE_OK}" != "true" ]]; then
+    warn "Versione Node.js rilevata: $("${NODE_BIN}" -v). Per 'npm run start' nativo su server.ts è richiesto Node.js >= 22.18.0."
   else
     log "Node.js OK: $("${NODE_BIN}" -v) (${NODE_BIN})"
   fi

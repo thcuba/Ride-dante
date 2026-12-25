@@ -5,4 +5,10 @@ dist
 .aistudio
 .playwright-verify
 .playwright-cli
+build-win
+build-linux
+build-archive
+packages/virtual-soundcard/dist
+packages/virtual-soundcard/node_modules
+packages/virtual-soundcard/build-archive
 *.log

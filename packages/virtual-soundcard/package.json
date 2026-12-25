@@ -20,7 +20,7 @@
     "pack:archive": "bash scripts/package-archive.sh"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18.0"
   },
   "dependencies": {
     "express": "^4.21.2",

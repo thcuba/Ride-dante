@@ -26,6 +26,10 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Assert Node.js >= 22.18.0
+        shell: bash
+        run: node -e "const [maj,min]=process.versions.node.split('.').map(Number); if(!(maj>22||(maj===22&&min>=18))){console.error('Node >= 22.18.0 required, got '+process.version); process.exit(1);}"
+
       - name: Install dependencies
         shell: bash
         run: |
@@ -38,11 +42,8 @@ jobs:
       - name: TypeScript lint
         run: npm run lint
 
-      - name: Verify Virtual Soundcard isolation
-        run: npm run check:vsoundcard
-
       - name: Unit tests
-        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts packages/virtual-soundcard/src/aes67Engine.test.ts packages/virtual-soundcard/src/internal/helpers.test.ts src/server/platform.test.ts src/utils/subnetScanner.test.ts
+        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts src/server/platform.test.ts src/utils/subnetScanner.test.ts
 
       - name: Production frontend build
         run: npm run build
@@ -68,6 +69,9 @@ jobs:
           $buildScriptPath = (Resolve-Path 'scripts/build-windows-installer.ps1').Path
           $null = [System.Management.Automation.Language.Parser]::ParseFile($buildScriptPath, [ref]$tokens2, [ref]$errs2)
           if ($errs2 -and $errs2.Count -gt 0) { throw "Errore sintassi build-windows-installer.ps1: $($errs2 -join '; ')" }
+          $vbsPath = (Resolve-Path 'deploy/windows/start-dante-control.vbs').Path
+          $vbs = Get-Content $vbsPath -Raw
+          if ($vbs -notmatch 'launcher\.ps1') { throw 'start-dante-control.vbs non richiama launcher.ps1' }
           $issPath = (Resolve-Path 'deploy/windows/dante-control.iss').Path
           $iss = Get-Content $issPath -Raw
-          if ($iss -notmatch 'OutputBaseFilename=') { throw 'File .iss non valido' }
+          if ($iss -notmatch 'OutputBaseFilename=' -or $iss -notmatch 'start-dante-control\.vbs') { throw 'File .iss non valido' }

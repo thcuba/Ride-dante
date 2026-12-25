@@ -78,9 +78,6 @@ Copy-Item -Path (Join-Path $RepoRoot 'package.json') -Destination (Join-Path $St
 Copy-Item -Path (Join-Path $RepoRoot 'src\server') -Destination (Join-Path $StageDir 'src\server') -Recurse
 Copy-Item -Path (Join-Path $RepoRoot 'src\utils') -Destination (Join-Path $StageDir 'src\utils') -Recurse
 Copy-Item -Path (Join-Path $RepoRoot 'src\types') -Destination (Join-Path $StageDir 'src\types') -Recurse
-New-Item -ItemType Directory -Path (Join-Path $StageDir 'packages\virtual-soundcard') -Force | Out-Null
-Copy-Item -Path (Join-Path $RepoRoot 'packages\virtual-soundcard\package.json') -Destination (Join-Path $StageDir 'packages\virtual-soundcard\package.json')
-Copy-Item -Path (Join-Path $RepoRoot 'packages\virtual-soundcard\src') -Destination (Join-Path $StageDir 'packages\virtual-soundcard\src') -Recurse
 Copy-Item -Path (Join-Path $RepoRoot 'deploy\windows\launcher.ps1') -Destination (Join-Path $StageDir 'launcher.ps1')
 Copy-Item -Path (Join-Path $RepoRoot 'deploy\windows\start-dante-control.vbs') -Destination (Join-Path $StageDir 'start-dante-control.vbs')
 

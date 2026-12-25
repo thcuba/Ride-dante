@@ -31,6 +31,10 @@ jobs:
         with:
           node-version: '22'
 
+      - name: Assert Node.js >= 22.18.0
+        shell: bash
+        run: node -e "const [maj,min]=process.versions.node.split('.').map(Number); if(!(maj>22||(maj===22&&min>=18))){console.error('Node >= 22.18.0 required, got '+process.version); process.exit(1);}"
+
       - name: Resolve and validate version
         id: ver
         env:
@@ -60,7 +64,7 @@ jobs:
         run: npm run lint
 
       - name: Run unit tests
-        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts packages/virtual-soundcard/src/aes67Engine.test.ts packages/virtual-soundcard/src/internal/helpers.test.ts src/server/platform.test.ts src/utils/subnetScanner.test.ts
+        run: npx --yes tsx --test src/utils/danteEngine.test.ts src/utils/danteProtocol.test.ts src/server/platform.test.ts src/utils/subnetScanner.test.ts
 
       - name: Build production frontend
         run: npm run build
@@ -83,11 +87,9 @@ jobs:
           mkdir -p "${STAGE}" "${OUT}"
 
           cp -r dist server.ts package.json README.md Dockerfile docker-compose.yml "${STAGE}/"
-          mkdir -p "${STAGE}/src" "${STAGE}/packages/virtual-soundcard" "${STAGE}/deploy" "${STAGE}/scripts"
+          mkdir -p "${STAGE}/src" "${STAGE}/deploy" "${STAGE}/scripts"
           cp -r src/server src/utils src/types "${STAGE}/src/"
-          cp packages/virtual-soundcard/package.json "${STAGE}/packages/virtual-soundcard/"
-          cp -r packages/virtual-soundcard/src "${STAGE}/packages/virtual-soundcard/src"
-          find "${STAGE}/src" "${STAGE}/packages" -type f -name '*.test.ts' -delete
+          find "${STAGE}/src" -type f -name '*.test.ts' -delete
           cp deploy/aes67-ptp4l.cfg.template deploy/50-aes67-vsoundcard.conf.template deploy/dante-control-linux.service.template "${STAGE}/deploy/"
           cp scripts/install-linux-deps.sh scripts/virtual-dante-network.ts "${STAGE}/scripts/"
           chmod +x "${STAGE}/scripts/install-linux-deps.sh"
@@ -96,6 +98,39 @@ jobs:
           tar -C build-linux -czf "${OUT}/${ARCHIVE}" "dante-control-linux-${VERSION}"
           (cd "${OUT}" && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
           ls -lh "${OUT}"
+
+      - name: Smoke test extracted Linux archive
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TMP_DIR="$(mktemp -d)"
+          trap 'rm -rf "${TMP_DIR}"' EXIT
+          tar -xzf "build-linux/out/dante-control-linux-${VERSION}-linux-x64.tar.gz" -C "${TMP_DIR}"
+          EXTRACT_DIR="${TMP_DIR}/dante-control-linux-${VERSION}"
+          ln -s "${PWD}/node_modules" "${EXTRACT_DIR}/node_modules"
+          NODE_ENV=production PORT=3015 DANTE_DATA_DIR="${TMP_DIR}/data" node "${EXTRACT_DIR}/server.ts" >"${TMP_DIR}/server.log" 2>&1 &
+          SERVER_PID=$!
+          trap 'kill "${SERVER_PID}" 2>/dev/null || true; wait "${SERVER_PID}" 2>/dev/null || true; rm -rf "${TMP_DIR}"' EXIT
+          READY=false
+          for _ in $(seq 1 20); do
+            if curl -sf http://127.0.0.1:3015/api/health | grep -q '"ok":true'; then
+              READY=true
+              break
+            fi
+            sleep 0.5
+          done
+          if [[ "${READY}" != "true" ]]; then
+            echo "Packaged Linux server failed to become ready:" >&2
+            cat "${TMP_DIR}/server.log" >&2 || true
+            exit 1
+          fi
+          curl -sf http://127.0.0.1:3015/ | grep -q 'Dante Control Linux'
+          STATUS_404="$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:3015/api/nonexistent)"
+          test "${STATUS_404}" -eq 404
+          kill "${SERVER_PID}" 2>/dev/null || true
+          wait "${SERVER_PID}" 2>/dev/null || true
 
       - name: Upload Linux artifact
         uses: actions/upload-artifact@v4

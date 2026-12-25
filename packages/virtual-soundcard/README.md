@@ -8,7 +8,7 @@ It has **zero imports outside this directory**, so it can be built, packaged, an
 
 ## Requirements
 
-- **Node.js** `>= 22`
+- **Node.js** `>= 22.18.0`
 - Default HTTP port: `3001` (override with `VSOUNDCARD_PORT` or `PORT`)
 - Default bind host: `127.0.0.1` (override with `VSOUNDCARD_HOST`)
 
@@ -47,6 +47,6 @@ npm run pack:archive
 | `POST` | `/api/vsoundcard/sap-announce` | Send a manual SAP/SDP announcement |
 | `DELETE` | `/api/vsoundcard/discovered` | Clear discovered SAP streams |
 
-## Integration With Dante Control Linux
+## Interoperability With Dante Control Linux
 
-Dante Control Linux mounts the exported Express router directly at `/api/vsoundcard` and lazy-loads `VirtualSoundcardView`. To connect the main UI to a separate running instance, pass the `apiBaseUrl` prop (for example `http://127.0.0.1:3001`).
+This package runs completely independently from **Dante Control Linux** (neither app imports or bundles the other). When the optional Dante ARC/ConMon bridge is enabled (`UDP 4440` / `UDP 8700`), **Dante Control Linux** discovers and routes it over real UDP like any external Dante node.

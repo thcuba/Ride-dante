@@ -2,19 +2,31 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { Moon, Plus, Sun, X } from 'lucide-react';
 import { TopBar } from './components/TopBar';
 import { RoutingMatrix } from './components/RoutingMatrix';
-import { ClockStatusView } from './components/ClockStatusView';
-import { DeviceInfoView } from './components/DeviceInfoView';
-import { NetworkStatusView } from './components/NetworkStatusView';
-import { SubnetDiscoveryView } from './components/SubnetDiscoveryView';
-import { EventsView } from './components/EventsView';
-import { LinuxHostView } from './components/LinuxHostView';
-import { DeviceViewModal, type DeviceViewSubTab } from './components/DeviceViewModal';
-import { AddDeviceModal } from './components/AddDeviceModal';
+import type { DeviceViewSubTab } from './components/DeviceViewModal';
 
-const VirtualSoundcardView = lazy(() =>
-  import('../packages/virtual-soundcard/src/VirtualSoundcardView').then((m) => ({
-    default: m.VirtualSoundcardView,
-  }))
+const ClockStatusView = lazy(() =>
+  import('./components/ClockStatusView').then((m) => ({ default: m.ClockStatusView }))
+);
+const DeviceInfoView = lazy(() =>
+  import('./components/DeviceInfoView').then((m) => ({ default: m.DeviceInfoView }))
+);
+const NetworkStatusView = lazy(() =>
+  import('./components/NetworkStatusView').then((m) => ({ default: m.NetworkStatusView }))
+);
+const SubnetDiscoveryView = lazy(() =>
+  import('./components/SubnetDiscoveryView').then((m) => ({ default: m.SubnetDiscoveryView }))
+);
+const EventsView = lazy(() =>
+  import('./components/EventsView').then((m) => ({ default: m.EventsView }))
+);
+const LinuxHostView = lazy(() =>
+  import('./components/LinuxHostView').then((m) => ({ default: m.LinuxHostView }))
+);
+const DeviceViewModal = lazy(() =>
+  import('./components/DeviceViewModal').then((m) => ({ default: m.DeviceViewModal }))
+);
+const AddDeviceModal = lazy(() =>
+  import('./components/AddDeviceModal').then((m) => ({ default: m.AddDeviceModal }))
 );
 import type {
   AppTab,
@@ -1374,135 +1386,124 @@ export default function App() {
           />
         )}
 
-        {activeTab === 'clock' && (
-          <ClockStatusView
-            devices={devices}
-            clockStates={clockStates}
-            onTogglePreferredLeader={handleTogglePreferredLeader}
-            onToggleSyncToExternal={handleToggleSyncToExternal}
-            onOpenDeviceView={(deviceId, subTab = 'config') =>
-              setDeviceViewTarget({ deviceId, subTab })
-            }
-          />
-        )}
+        <Suspense
+          fallback={
+            <div className="py-12 text-center text-[13px] text-slate-500 dark:text-slate-400">
+              Caricamento vista…
+            </div>
+          }
+        >
+          {activeTab === 'clock' && (
+            <ClockStatusView
+              devices={devices}
+              clockStates={clockStates}
+              onTogglePreferredLeader={handleTogglePreferredLeader}
+              onToggleSyncToExternal={handleToggleSyncToExternal}
+              onOpenDeviceView={(deviceId, subTab = 'config') =>
+                setDeviceViewTarget({ deviceId, subTab })
+              }
+            />
+          )}
 
-        {activeTab === 'device_info' && (
-          <DeviceInfoView
-            devices={devices}
-            onToggleIdentify={handleToggleIdentify}
-            onSyncDevice={handleSyncSingleDevice}
-            onOpenDeviceView={(deviceId, subTab = 'config') =>
-              setDeviceViewTarget({ deviceId, subTab })
-            }
-            onOpenAddDevice={() => setShowAddDevice(true)}
-          />
-        )}
+          {activeTab === 'device_info' && (
+            <DeviceInfoView
+              devices={devices}
+              onToggleIdentify={handleToggleIdentify}
+              onSyncDevice={handleSyncSingleDevice}
+              onOpenDeviceView={(deviceId, subTab = 'config') =>
+                setDeviceViewTarget({ deviceId, subTab })
+              }
+              onOpenAddDevice={() => setShowAddDevice(true)}
+            />
+          )}
 
-        {activeTab === 'network_status' && (
-          <NetworkStatusView
-            devices={devices}
-            onOpenDeviceView={(deviceId, subTab = 'network') =>
-              setDeviceViewTarget({ deviceId, subTab })
-            }
-          />
-        )}
+          {activeTab === 'network_status' && (
+            <NetworkStatusView
+              devices={devices}
+              onOpenDeviceView={(deviceId, subTab = 'network') =>
+                setDeviceViewTarget({ deviceId, subTab })
+              }
+            />
+          )}
 
-        {activeTab === 'discovery' && (
-          <SubnetDiscoveryView
-            devices={devices}
-            onSyncDevice={handleSyncSingleDevice}
-            onAddPackets={addPackets}
-            onNotify={(message, severity = 'info') => {
-              addEvent('Subnet Discovery', 'Network', message, severity);
-              showToast(message, severity === 'info' ? 'ok' : 'warn');
-            }}
-            onOpenRouting={() => setActiveTab('routing')}
-          />
-        )}
-
-        {activeTab === 'vsoundcard' && (
-          <Suspense
-            fallback={
-              <div className="py-16 text-center text-[13px] text-slate-500 dark:text-slate-400">
-                Caricamento modulo Virtual Soundcard...
-              </div>
-            }
-          >
-            <VirtualSoundcardView
-              apiBaseUrl={import.meta.env.VITE_VSOUNDCARD_API_BASE_URL}
-              onSyncLocalBridge={(ip, arcPort, conmonPort) => {
-                void handleSyncSingleDevice(ip, arcPort, conmonPort).then((res) => {
-                  if (res.ok) setActiveTab('routing');
-                });
-              }}
+          {activeTab === 'discovery' && (
+            <SubnetDiscoveryView
+              devices={devices}
+              onSyncDevice={handleSyncSingleDevice}
+              onAddPackets={addPackets}
               onNotify={(message, severity = 'info') => {
-                addEvent('Virtual Soundcard', 'AES67', message, severity);
+                addEvent('Subnet Discovery', 'Network', message, severity);
                 showToast(message, severity === 'info' ? 'ok' : 'warn');
               }}
+              onOpenRouting={() => setActiveTab('routing')}
             />
-          </Suspense>
-        )}
+          )}
 
-        {activeTab === 'events' && (
-          <EventsView
-            events={events}
-            onClearEvents={() => {
-              setEvents([]);
-              showToast('Registro eventi svuotato.');
-            }}
-          />
-        )}
+          {activeTab === 'events' && (
+            <EventsView
+              events={events}
+              onClearEvents={() => {
+                setEvents([]);
+                showToast('Registro eventi svuotato.');
+              }}
+            />
+          )}
 
-        {activeTab === 'linux_host' && (
-          <LinuxHostView
-            devices={devices}
-            savedPresets={savedPresets}
-            packets={packets}
-            liveUdpEnabled={liveUdpEnabled}
-            onRefreshPresets={refreshPresets}
-            onExportXml={() => handleExportXml()}
-            onImportXmlText={handleImportXmlText}
-            onDeletePreset={handleDeletePreset}
-            onClearPackets={() => {
-              setPackets([]);
-              showToast('Cattura pacchetti svuotata.');
-            }}
-            onAddPacket={addPacket}
-            onAddPackets={addPackets}
-            onMergeDevices={mergeDiscoveredDevices}
-            onSyncDeviceByIp={handleSyncSingleDevice}
-            onLogLinuxEvent={(msg, sev = 'info') => addEvent('Linux Host', 'Linux', msg, sev)}
-          />
-        )}
+          {activeTab === 'linux_host' && (
+            <LinuxHostView
+              devices={devices}
+              savedPresets={savedPresets}
+              packets={packets}
+              liveUdpEnabled={liveUdpEnabled}
+              onRefreshPresets={refreshPresets}
+              onExportXml={() => handleExportXml()}
+              onImportXmlText={handleImportXmlText}
+              onDeletePreset={handleDeletePreset}
+              onClearPackets={() => {
+                setPackets([]);
+                showToast('Cattura pacchetti svuotata.');
+              }}
+              onAddPacket={addPacket}
+              onAddPackets={addPackets}
+              onMergeDevices={mergeDiscoveredDevices}
+              onSyncDeviceByIp={handleSyncSingleDevice}
+              onLogLinuxEvent={(msg, sev = 'info') => addEvent('Linux Host', 'Linux', msg, sev)}
+            />
+          )}
+        </Suspense>
       </main>
 
       {/* Device View Modal */}
       {activeDeviceView && deviceViewTarget && (
-        <DeviceViewModal
-          device={activeDeviceView}
-          allDevices={devices}
-          clockState={clockStates[activeDeviceView.id]}
-          grandmasterMac={leaderDevice?.primaryNet.mac}
-          resolvedSubscriptions={resolvedSubscriptions}
-          initialSubTab={deviceViewTarget.subTab}
-          onClose={() => setDeviceViewTarget(null)}
-          onUpdateDevice={handleUpdateDevice}
-          onRenameDevice={handleRenameDevice}
-          onRenameTxChannel={handleRenameTxChannel}
-          onRenameRxChannel={handleRenameRxChannel}
-          onAssignSubscription={handleAssignSubscription}
-          onClearSubscription={handleClearSubscription}
-          onClearAllDeviceRx={handleClearAllDeviceRx}
-        />
+        <Suspense fallback={null}>
+          <DeviceViewModal
+            device={activeDeviceView}
+            allDevices={devices}
+            clockState={clockStates[activeDeviceView.id]}
+            grandmasterMac={leaderDevice?.primaryNet.mac}
+            resolvedSubscriptions={resolvedSubscriptions}
+            initialSubTab={deviceViewTarget.subTab}
+            onClose={() => setDeviceViewTarget(null)}
+            onUpdateDevice={handleUpdateDevice}
+            onRenameDevice={handleRenameDevice}
+            onRenameTxChannel={handleRenameTxChannel}
+            onRenameRxChannel={handleRenameRxChannel}
+            onAssignSubscription={handleAssignSubscription}
+            onClearSubscription={handleClearSubscription}
+            onClearAllDeviceRx={handleClearAllDeviceRx}
+          />
+        </Suspense>
       )}
 
       {/* Add Device Modal */}
       {showAddDevice && (
-        <AddDeviceModal
-          existingDevices={devices}
-          onClose={() => setShowAddDevice(false)}
-          onAdd={handleAddDevice}
-        />
+        <Suspense fallback={null}>
+          <AddDeviceModal
+            existingDevices={devices}
+            onClose={() => setShowAddDevice(false)}
+            onAdd={handleAddDevice}
+          />
+        </Suspense>
       )}
 
       {/* Save Preset Modal */}

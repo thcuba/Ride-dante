@@ -50,10 +50,6 @@ import {
   type DiscoveredMdnsService,
 } from './src/utils/danteWire.ts';
 import {
-  createVirtualSoundcardRouter,
-  virtualSoundcardManager,
-} from './packages/virtual-soundcard/src/routes.ts';
-import {
   commandExistsOnPlatform,
   formatMissingHostToolNotes,
   isWindowsPlatform,
@@ -1464,9 +1460,6 @@ app.post('/api/dante/arc-send', async (req, res) => {
   });
 });
 
-// Standalone Virtual Soundcard + AES67 module mounted at /api/vsoundcard
-app.use('/api/vsoundcard', createVirtualSoundcardRouter());
-
 async function startServer() {
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
@@ -1478,7 +1471,11 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
+    app.get('*', (req, res) => {
+      if (req.path.startsWith('/api/')) {
+        res.status(404).json({ error: 'Endpoint API non trovato.' });
+        return;
+      }
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }
@@ -1487,8 +1484,7 @@ async function startServer() {
     console.log(`Dante Control Linux server listening on http://localhost:${PORT}`);
   });
 
-  const gracefulExit = async () => {
-    await virtualSoundcardManager.stop();
+  const gracefulExit = () => {
     httpServer.close(() => process.exit(0));
   };
   process.once('SIGINT', gracefulExit);

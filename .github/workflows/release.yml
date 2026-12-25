@@ -41,9 +41,15 @@ jobs:
     with:
       version: ${{ needs.prepare.outputs.version }}
 
+  vsoundcard:
+    needs: prepare
+    uses: ./.github/workflows/vsoundcard-ci.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+
   publish-release:
     name: Publish GitHub Release
-    needs: [linux, windows]
+    needs: [linux, windows, vsoundcard]
     runs-on: ubuntu-latest
     steps:
       - name: Download build artifacts

@@ -737,3 +737,107 @@ export function classifySignalDot(
   return isConnected ? 'idle' : 'off';
 }
 
+export type MatrixFilterMode = 'all' | 'connected' | 'multicast' | 'issues';
+
+export interface MatrixFilterCounts {
+  all: number;
+  connected: number;
+  multicast: number;
+  issues: number;
+}
+
+export function isIssueSubscription(sub: Pick<ResolvedSubscription, 'status'>): boolean {
+  return (
+    sub.status === 'unresolved' ||
+    sub.status === 'sample_rate_mismatch' ||
+    sub.status === 'flow_limit_exceeded'
+  );
+}
+
+export function subscriptionMatchesMatrixFilter(
+  sub: Pick<ResolvedSubscription, 'status'> | undefined,
+  filter: MatrixFilterMode
+): boolean {
+  if (filter === 'all') return true;
+  if (!sub) return false;
+  if (filter === 'connected') return sub.status === 'connected';
+  if (filter === 'multicast') return sub.status === 'multicast';
+  return isIssueSubscription(sub);
+}
+
+export function computeMatrixFilterCounts(
+  resolvedSubscriptions: Pick<ResolvedSubscription, 'status'>[]
+): MatrixFilterCounts {
+  let connected = 0;
+  let multicast = 0;
+  let issues = 0;
+  for (const sub of resolvedSubscriptions) {
+    if (sub.status === 'connected') connected += 1;
+    else if (sub.status === 'multicast') multicast += 1;
+    else if (isIssueSubscription(sub)) issues += 1;
+  }
+  return {
+    all: resolvedSubscriptions.length,
+    connected,
+    multicast,
+    issues,
+  };
+}
+
+export interface DevicePairRouteSummary {
+  total: number;
+  multicast: number;
+  issues: number;
+}
+
+export function summarizeDevicePairs(
+  devices: Pick<DanteDevice, 'id' | 'name'>[],
+  resolvedSubscriptions: Pick<ResolvedSubscription, 'rxDeviceId' | 'txDeviceName' | 'status'>[]
+): Map<string, DevicePairRouteSummary> {
+  const byName = new Map<string, string>();
+  for (const d of devices) byName.set(d.name, d.id);
+
+  const map = new Map<string, DevicePairRouteSummary>();
+  for (const sub of resolvedSubscriptions) {
+    const txId = byName.get(sub.txDeviceName);
+    if (!txId) continue;
+    const key = `${sub.rxDeviceId}::${txId}`;
+    const curr = map.get(key) ?? { total: 0, multicast: 0, issues: 0 };
+    curr.total += 1;
+    if (sub.status === 'multicast') curr.multicast += 1;
+    if (isIssueSubscription(sub)) curr.issues += 1;
+    map.set(key, curr);
+  }
+  return map;
+}
+
+export type GridMoveDirection = 'up' | 'down' | 'left' | 'right' | 'home' | 'end';
+
+/**
+ * Computes the next bounded cell coordinate for arrow-key routing matrix navigation.
+ */
+export function computeNextGridCoord(
+  row: number,
+  col: number,
+  direction: GridMoveDirection,
+  rowCount: number,
+  colCount: number
+): { row: number; col: number } | null {
+  if (rowCount <= 0 || colCount <= 0) return null;
+  const clampedRow = Math.max(0, Math.min(rowCount - 1, row));
+  const clampedCol = Math.max(0, Math.min(colCount - 1, col));
+  switch (direction) {
+    case 'up':
+      return { row: Math.max(0, clampedRow - 1), col: clampedCol };
+    case 'down':
+      return { row: Math.min(rowCount - 1, clampedRow + 1), col: clampedCol };
+    case 'left':
+      return { row: clampedRow, col: Math.max(0, clampedCol - 1) };
+    case 'right':
+      return { row: clampedRow, col: Math.min(colCount - 1, clampedCol + 1) };
+    case 'home':
+      return { row: clampedRow, col: 0 };
+    case 'end':
+      return { row: clampedRow, col: colCount - 1 };
+  }
+}

@@ -46,7 +46,10 @@ if ($Stop) {
   if (Test-Path $PidFile) {
     $savedPid = (Get-Content -Path $PidFile -ErrorAction SilentlyContinue | Select-Object -First 1).Trim()
     if ($savedPid -match '^\d+$') {
-      Stop-Process -Id ([int]$savedPid) -Force -ErrorAction SilentlyContinue
+      $targetProc = Get-Process -Id ([int]$savedPid) -ErrorAction SilentlyContinue
+      if ($targetProc -and $targetProc.ProcessName -eq 'node') {
+        Stop-Process -Id $targetProc.Id -Force -ErrorAction SilentlyContinue
+      }
     }
     Remove-Item -Path $PidFile -Force -ErrorAction SilentlyContinue
   }

@@ -10,7 +10,6 @@ export type AppTab =
   | 'device_info'
   | 'network_status'
   | 'discovery'
-  | 'vsoundcard'
   | 'events'
   | 'linux_host';
 

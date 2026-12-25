@@ -46,3 +46,25 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+/* Disabled self-intersection cells (same Tx/Rx device) */
+.matrix-self-cell {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(100, 116, 139, 0.08),
+    rgba(100, 116, 139, 0.08) 3px,
+    transparent 3px,
+    transparent 7px
+  );
+}
+
+.dark .matrix-self-cell {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(148, 163, 184, 0.09),
+    rgba(148, 163, 184, 0.09) 3px,
+    transparent 3px,
+    transparent 7px
+  );
+}
+
