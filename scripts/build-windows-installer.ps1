@@ -10,7 +10,7 @@
 #>
 param(
   [string]$Version = '1.0.0',
-  [string]$NodeVersion = '22.14.0',
+  [string]$NodeVersion = '22.24.0',
   [string]$NodeExePath = '',
   [int]$Port = 3000,
   [switch]$SkipBundledNode,
@@ -29,6 +29,10 @@ if ($Port -lt 1024 -or $Port -gt 65535) {
 }
 if ($NodeVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
   throw "Versione Node non valida: $NodeVersion"
+}
+$parsedNodeVer = [version]$NodeVersion
+if ($parsedNodeVer -lt [version]'22.18.0') {
+  throw "Versione Node troppo vecchia ($NodeVersion): usare Node.js >= 22.18.0 per eseguire server.ts nativamente senza flag."
 }
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -101,6 +105,10 @@ if (-not $SkipBundledNode) {
       throw "NodeExePath non trovato: $NodeExePath"
     }
     Write-Host "[INFO] Inclusione runtime Node.js locale: $NodeExePath" -ForegroundColor Cyan
+    $localNodeVerText = (& $NodeExePath -v).Trim().TrimStart('v')
+    if ([version]$localNodeVerText -lt [version]'22.18.0') {
+      throw "NodeExePath ha versione ${localNodeVerText}: usare Node.js >= 22.18.0 per eseguire server.ts nativamente."
+    }
     Copy-Item -Path $NodeExePath -Destination (Join-Path $RuntimeDir 'node.exe') -Force
   } else {
     $nodeZipName = "node-v$NodeVersion-win-x64.zip"

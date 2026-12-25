@@ -73,14 +73,19 @@ jobs:
         shell: pwsh
         run: |
           $nodeExe = (Get-Command node).Source
+          $nodeVer = [version]((& $nodeExe -v).Trim().TrimStart('v'))
+          if ($nodeVer -lt [version]'22.18.0') {
+            throw "Node.js >= 22.18.0 richiesto per eseguire server.ts nativamente (trovato $nodeVer)."
+          }
           pwsh -NoProfile -ExecutionPolicy Bypass -File scripts/build-windows-installer.ps1 `
             -Version "$env:BUILD_VERSION" `
             -NodeExePath "$nodeExe" `
             -SkipNpmBuild
-          $exe = Get-ChildItem -Path 'build-win/out' -Filter '*.exe' | Select-Object -First 1
-          if (-not $exe) { throw 'Installer .exe non trovato in build-win/out' }
+          $exe = Get-ChildItem -Path 'build-win/out' -Filter "DanteControlLinux-Setup-$env:BUILD_VERSION-x64.exe" | Select-Object -First 1
+          if (-not $exe -or $exe.Length -le 0) { throw 'Installer .exe mancante o vuoto in build-win/out' }
           $hash = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
           "$hash  $($exe.Name)" | Set-Content -Path "$($exe.FullName).sha256" -Encoding ASCII
+          Write-Host "[OK] Generato $($exe.Name) ($([math]::Round($exe.Length / 1MB, 2)) MB) - SHA256: $hash"
 
       - name: Upload Windows Setup artifact
         uses: actions/upload-artifact@v4
