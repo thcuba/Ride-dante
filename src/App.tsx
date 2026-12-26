@@ -666,20 +666,22 @@ export default function App() {
     txChannelId: number,
     rxDevice: DanteDevice,
     rxChannelId: number,
-    diagonalMode: boolean
+    diagonalMode: boolean,
+    diagonalSpan = 4
   ) => {
     if (rxDevice.security.locked) {
       showToast(`${rxDevice.name} è bloccato (Device Lock). Sbloccalo in Device View.`, 'warn');
       return;
     }
 
+    const safeSpan = Math.max(1, Math.min(32, Math.floor(diagonalSpan)));
     const pairs = computeDiagonalPatchTargets(
       txDevice,
       txChannelId,
       rxDevice,
       rxChannelId,
       diagonalMode,
-      4
+      safeSpan
     );
     if (pairs.length === 0) return;
 

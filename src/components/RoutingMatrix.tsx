@@ -44,7 +44,8 @@ interface RoutingMatrixProps {
     txChannelId: number,
     rxDevice: DanteDevice,
     rxChannelId: number,
-    diagonalMode: boolean
+    diagonalMode: boolean,
+    diagonalSpan?: number
   ) => void;
   onOpenDeviceView: (
     deviceId: string,
@@ -125,6 +126,7 @@ export function RoutingMatrix({
   const [rxQuery, setRxQuery] = useState('');
   const [matrixFilter, setMatrixFilter] = useState<MatrixFilterMode>('all');
   const [diagonalMode, setDiagonalMode] = useState(false);
+  const [diagonalSpan, setDiagonalSpan] = useState<2 | 4 | 8 | 16>(4);
   const [shiftHeld, setShiftHeld] = useState(false);
   const [showSignals, setShowSignals] = useState(true);
   const [hoveredTxKey, setHoveredTxKey] = useState<string | null>(null);
@@ -132,6 +134,7 @@ export function RoutingMatrix({
   const [hoveredCell, setHoveredCell] = useState<HoveredCell | null>(null);
   const txFilterRef = useRef<HTMLInputElement>(null);
   const matrixScrollRef = useRef<HTMLDivElement>(null);
+  const pendingLocateRef = useRef<{ txDevId: string; txChId: number } | null>(null);
 
   // Auto-expand newly discovered/added devices while preserving explicit user collapse toggles
   useEffect(() => {
@@ -358,7 +361,7 @@ export function RoutingMatrix({
       hoveredCell.rxDevice,
       hoveredCell.rxChannelId,
       true,
-      4
+      diagonalSpan
     );
     for (const pair of pairs) {
       set.add(
@@ -366,7 +369,7 @@ export function RoutingMatrix({
       );
     }
     return set;
-  }, [hoveredCell, effectiveDiagonal]);
+  }, [hoveredCell, effectiveDiagonal, diagonalSpan]);
 
   const resetFilters = useCallback(() => {
     setTxQuery('');
@@ -402,23 +405,45 @@ export function RoutingMatrix({
       const txDev = devicesByName.get(txDeviceName);
       if (!txDev) return;
       const txCh = txDev.txChannels.find((c) => c.label === txChannelLabel);
+      if (txCh) {
+        pendingLocateRef.current = { txDevId: txDev.id, txChId: txCh.id };
+      }
       setExpandedTx((prev) => ({ ...prev, [txDev.id]: true }));
       if (!txCh) return;
       const colKeyMatch = txColumns.find(
         (c) => c.kind === 'channel' && c.device.id === txDev.id && c.channelId === txCh.id
       );
       if (colKeyMatch) {
+        pendingLocateRef.current = null;
         setHoveredTxKey(colKeyMatch.key);
+        window.requestAnimationFrame(() => {
+          const headerEl = matrixScrollRef.current?.querySelector<HTMLElement>(
+            `[data-tx-ch="${txDev.id}:${txCh.id}"]`
+          );
+          headerEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+        });
       }
-      window.requestAnimationFrame(() => {
-        const headerEl = matrixScrollRef.current?.querySelector<HTMLElement>(
-          `[data-tx-ch="${txDev.id}:${txCh.id}"]`
-        );
-        headerEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
-      });
     },
     [devicesByName, txColumns]
   );
+
+  // Complete pending Tx column highlight & scroll after expanding a collapsed Tx device
+  useEffect(() => {
+    const target = pendingLocateRef.current;
+    if (!target) return;
+    const colKeyMatch = txColumns.find(
+      (c) => c.kind === 'channel' && c.device.id === target.txDevId && c.channelId === target.txChId
+    );
+    if (!colKeyMatch) return;
+    pendingLocateRef.current = null;
+    setHoveredTxKey(colKeyMatch.key);
+    window.requestAnimationFrame(() => {
+      const headerEl = matrixScrollRef.current?.querySelector<HTMLElement>(
+        `[data-tx-ch="${target.txDevId}:${target.txChId}"]`
+      );
+      headerEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest', inline: 'center' });
+    });
+  }, [txColumns]);
 
   const handleGridKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLButtonElement>, rowCoord: number, colCoord: number) => {
@@ -524,7 +549,7 @@ export function RoutingMatrix({
               onKeyDown={(e) => {
                 if (e.key === 'Escape' && txQuery) setTxQuery('');
               }}
-              placeholder="Filtra Tx (nome/canale)…"
+              placeholder="Filtra Tx…"
               aria-label="Filtra Trasmettitori"
               className="pl-8 pr-7 py-1.5 w-full sm:w-48 text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-700/40"
             />
@@ -548,7 +573,7 @@ export function RoutingMatrix({
               onKeyDown={(e) => {
                 if (e.key === 'Escape' && rxQuery) setRxQuery('');
               }}
-              placeholder="Filtra Rx (nome/canale)…"
+              placeholder="Filtra Rx…"
               aria-label="Filtra Ricevitori"
               className="pl-8 pr-7 py-1.5 w-full sm:w-48 text-[12px] bg-slate-50 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-cyan-700/40"
             />
@@ -636,7 +661,7 @@ export function RoutingMatrix({
             type="button"
             onClick={() => setDiagonalMode((v) => !v)}
             aria-pressed={diagonalMode}
-            title="Connette o rimuove fino a 4 canali consecutivi in diagonale (o tieni premuto Shift)"
+            title={`Connette o rimuove fino a ${diagonalSpan} canali consecutivi in diagonale (o tieni premuto Shift)`}
             className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-medium rounded-md border transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
               effectiveDiagonal
                 ? 'bg-cyan-800 text-white border-cyan-800 dark:bg-cyan-500 dark:text-slate-950 dark:border-cyan-500'
@@ -646,6 +671,30 @@ export function RoutingMatrix({
             <SlidersHorizontal className="w-3.5 h-3.5" />
             Patch Diagonale
           </button>
+          {effectiveDiagonal && (
+            <div
+              role="group"
+              aria-label="Numero canali patch diagonale"
+              className="flex items-center gap-0.5 p-0.5 bg-slate-100 dark:bg-[#0D1117] border border-slate-200 dark:border-[#2B3340] rounded-md"
+            >
+              {([2, 4, 8, 16] as const).map((span) => (
+                <button
+                  key={span}
+                  type="button"
+                  onClick={() => setDiagonalSpan(span)}
+                  aria-pressed={diagonalSpan === span}
+                  title={`Patch diagonale da ${span} canali`}
+                  className={`px-1.5 py-1 font-mono text-[11px] tabular-nums rounded transition-colors cursor-pointer ${
+                    diagonalSpan === span
+                      ? 'bg-white dark:bg-[#1C222B] text-cyan-800 dark:text-cyan-300 font-semibold shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {span}
+                </button>
+              ))}
+            </div>
+          )}
           <button
             type="button"
             onClick={expandAll}
@@ -913,6 +962,7 @@ export function RoutingMatrix({
                   pairSummary={pairSummary}
                   diagonalPreviewSet={diagonalPreviewSet}
                   effectiveDiagonal={effectiveDiagonal}
+                  diagonalSpan={diagonalSpan}
                   showSignals={showSignals}
                   matrixFilter={matrixFilter}
                 />
@@ -1033,7 +1083,7 @@ export function RoutingMatrix({
         </div>
         <span className="text-[11px] font-mono tabular-nums text-slate-500">
           {effectiveDiagonal
-            ? 'Patch Diagonale attivo: 1 click collega/rimuove fino a 4 canali consecutivi'
+            ? `Patch Diagonale attivo: 1 click collega/rimuove fino a ${diagonalSpan} canali consecutivi`
             : 'Scorciatoie: "/" filtro Tx · Frecce + Invio · Shift+Click diagonale'}
         </span>
       </div>
@@ -1070,6 +1120,7 @@ interface FragmentRowsProps {
   pairSummary: Map<string, { total: number; multicast: number; issues: number }>;
   diagonalPreviewSet: Set<string>;
   effectiveDiagonal: boolean;
+  diagonalSpan: number;
   showSignals: boolean;
   matrixFilter: MatrixFilterMode;
 }
@@ -1099,6 +1150,7 @@ function FragmentRows({
   pairSummary,
   diagonalPreviewSet,
   effectiveDiagonal,
+  diagonalSpan,
   showSignals,
   matrixFilter,
 }: FragmentRowsProps) {
@@ -1118,6 +1170,29 @@ function FragmentRows({
     }
     return map;
   }, [rxDev.subscriptions]);
+
+  // Aggregate status per Tx source channel feeding this Rx device (used when Rx device is collapsed)
+  const txChannelStatusIntoRx = useMemo(() => {
+    const map = new Map<string, ResolvedSubscription['status']>();
+    const rank = (st: ResolvedSubscription['status']) => {
+      if (st === 'sample_rate_mismatch' || st === 'unresolved') return 4;
+      if (st === 'flow_limit_exceeded') return 3;
+      if (st === 'multicast') return 2;
+      return 1;
+    };
+    for (const s of rxDev.subscriptions) {
+      const resolved = subLookup.get(
+        `${rxDev.id}:${s.rxChannelId}:${s.txDeviceName}:${s.txChannelLabel}`
+      );
+      const status = resolved?.status ?? 'unresolved';
+      const key = `${s.txDeviceName}::${s.txChannelLabel}`;
+      const prev = map.get(key);
+      if (!prev || rank(status) > rank(prev)) {
+        map.set(key, status);
+      }
+    }
+    return map;
+  }, [rxDev.id, rxDev.subscriptions, subLookup]);
 
   return (
     <>
@@ -1233,6 +1308,32 @@ function FragmentRows({
                 >
                   {summary.total}
                 </button>
+              ) : !isRxExpanded && col.kind === 'channel' ? (
+                (() => {
+                  const feedStatus = txChannelStatusIntoRx.get(
+                    `${col.device.name}::${col.label}`
+                  );
+                  if (!feedStatus) return null;
+                  const dotClass =
+                    feedStatus === 'sample_rate_mismatch' || feedStatus === 'unresolved'
+                      ? 'bg-amber-600'
+                      : feedStatus === 'flow_limit_exceeded'
+                        ? 'bg-red-600'
+                        : feedStatus === 'multicast'
+                          ? 'bg-sky-600'
+                          : 'bg-emerald-600';
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => toggleRxDev(rxDev.id)}
+                      title={`${col.label}@${col.device.name} alimenta ${rxDev.name} · Clicca per espandere`}
+                      aria-label={`Espandi ${rxDev.name} per vedere la connessione da ${col.label}@${col.device.name}`}
+                      className="w-full h-[26px] inline-flex items-center justify-center cursor-pointer hover:bg-emerald-100/60 dark:hover:bg-emerald-950/40"
+                    >
+                      <span className={`inline-block w-2 h-2 rounded-full ${dotClass}`} />
+                    </button>
+                  );
+                })()
               ) : null}
             </td>
           );
@@ -1291,16 +1392,32 @@ function FragmentRows({
                 </div>
                 {activeSub && (
                   <div className="hidden sm:flex items-center gap-0.5 shrink-0 max-w-[90px]">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        locateTxSource(activeSub.txDeviceName, activeSub.txChannelLabel)
-                      }
-                      title={`Riceve da ${activeSub.txChannelLabel}@${activeSub.txDeviceName} · Clicca per individuare colonna`}
-                      className="font-mono text-[9.5px] text-emerald-700 dark:text-emerald-400 hover:underline truncate cursor-pointer"
-                    >
-                      {activeSub.txChannelLabel}
-                    </button>
+                    {(() => {
+                      const rowRes = subLookup.get(
+                        `${rxDev.id}:${rxCh.id}:${activeSub.txDeviceName}:${activeSub.txChannelLabel}`
+                      );
+                      const tagColor =
+                        rowRes?.status === 'sample_rate_mismatch' ||
+                        rowRes?.status === 'unresolved'
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : rowRes?.status === 'flow_limit_exceeded'
+                            ? 'text-red-700 dark:text-red-400'
+                            : rowRes?.status === 'multicast'
+                              ? 'text-sky-700 dark:text-sky-400'
+                              : 'text-emerald-700 dark:text-emerald-400';
+                      return (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            locateTxSource(activeSub.txDeviceName, activeSub.txChannelLabel)
+                          }
+                          title={`Riceve da ${activeSub.txChannelLabel}@${activeSub.txDeviceName} · Clicca per individuare colonna`}
+                          className={`font-mono text-[9.5px] ${tagColor} hover:underline truncate cursor-pointer`}
+                        >
+                          {activeSub.txChannelLabel}
+                        </button>
+                      );
+                    })()}
                     {!rxDev.security.locked && (
                       <button
                         type="button"
@@ -1345,17 +1462,31 @@ function FragmentRows({
                         : 'bg-slate-50/70 dark:bg-[#131820]'
                     }`}
                   >
-                    {subFromDev && (
-                      <button
-                        type="button"
-                        onClick={() => expandTxDev(col.device.id)}
-                        title={`Espandi ${col.device.name} per vedere il canale connesso (${activeSub.txChannelLabel})`}
-                        aria-label={`Espandi ${col.device.name} per vedere ${activeSub.txChannelLabel}`}
-                        className="w-full h-[26px] inline-flex items-center justify-center cursor-pointer hover:bg-emerald-100/60 dark:hover:bg-emerald-950/40"
-                      >
-                        <span className="inline-block w-2 h-2 rounded-full bg-emerald-600" />
-                      </button>
-                    )}
+                    {subFromDev && (() => {
+                      const colRes = subLookup.get(
+                        `${rxDev.id}:${rxCh.id}:${activeSub.txDeviceName}:${activeSub.txChannelLabel}`
+                      );
+                      const dotColor =
+                        colRes?.status === 'sample_rate_mismatch' ||
+                        colRes?.status === 'unresolved'
+                          ? 'bg-amber-600'
+                          : colRes?.status === 'flow_limit_exceeded'
+                            ? 'bg-red-600'
+                            : colRes?.status === 'multicast'
+                              ? 'bg-sky-600'
+                              : 'bg-emerald-600';
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => expandTxDev(col.device.id)}
+                          title={`Espandi ${col.device.name} per vedere il canale connesso (${activeSub.txChannelLabel})`}
+                          aria-label={`Espandi ${col.device.name} per vedere ${activeSub.txChannelLabel}`}
+                          className="w-full h-[26px] inline-flex items-center justify-center cursor-pointer hover:bg-emerald-100/60 dark:hover:bg-emerald-950/40"
+                        >
+                          <span className={`inline-block w-2 h-2 rounded-full ${dotColor}`} />
+                        </button>
+                      );
+                    })()}
                   </td>
                 );
               }
@@ -1405,7 +1536,7 @@ function FragmentRows({
                 >
                   <button
                     type="button"
-                    disabled={isSelf}
+                    aria-disabled={isSelf || isLocked}
                     data-matrix-coord={`${rowCoord}:${col.colCoord}`}
                     onFocus={() => {
                       setHoveredTxKey(col.key);
@@ -1413,15 +1544,17 @@ function FragmentRows({
                       setHoveredCell(cellInfo);
                     }}
                     onKeyDown={(e) => onGridKeyDown(e, rowCoord, col.colCoord)}
-                    onClick={(e) =>
+                    onClick={(e) => {
+                      if (isSelf || isLocked) return;
                       onToggleRoute(
                         col.device,
                         col.channelId,
                         rxDev,
                         rxCh.id,
-                        effectiveDiagonal || e.shiftKey
-                      )
-                    }
+                        effectiveDiagonal || e.shiftKey,
+                        diagonalSpan
+                      );
+                    }}
                     aria-pressed={Boolean(resolved)}
                     aria-label={`${resolved ? 'Rimuovi connessione' : 'Connetti'} ${col.label}@${col.device.name} verso ${rxCh.label}@${rxDev.name}`}
                     title={
@@ -1438,13 +1571,13 @@ function FragmentRows({
                               ? `${syncForThisCell.detail} (clicca per riprovare)`
                               : resolved
                                 ? `${resolved.detail} (clicca per scollegare)`
-                                : `${col.label}@${col.device.name} → ${rxCh.label}@${rxDev.name}${effectiveDiagonal ? ' [Diagonale]' : ''}`
+                                : `${col.label}@${col.device.name} → ${rxCh.label}@${rxDev.name}${effectiveDiagonal ? ` [Diagonale ${diagonalSpan}ch]` : ''}`
                     }
                     className={`group/cell relative w-[30px] sm:w-[28px] h-[27px] sm:h-[25px] flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-cyan-600 ${
                       isDiagPreview ? 'ring-1 ring-inset ring-cyan-600/80 dark:ring-cyan-400/80' : ''
                     } ${
                       isSelf
-                        ? 'cursor-not-allowed opacity-40'
+                        ? 'cursor-not-allowed opacity-45'
                         : isLocked
                           ? 'cursor-not-allowed opacity-70'
                           : 'cursor-pointer hover:bg-cyan-100/70 dark:hover:bg-cyan-900/45'
@@ -1465,16 +1598,19 @@ function FragmentRows({
                             : resolved.status
                         }
                         acked={syncForThisCell?.status === 'ack'}
+                        canDisconnect={!isLocked}
                       />
                     ) : !isSelf && !isLocked ? (
                       <span
                         aria-hidden="true"
-                        className={`w-[14px] h-[14px] rounded-[2px] border transition-opacity ${
+                        className={`w-[16px] h-[16px] rounded-[3px] border inline-flex items-center justify-center transition-opacity ${
                           isDiagPreview
-                            ? 'opacity-100 border-cyan-600 dark:border-cyan-400 bg-cyan-500/20'
-                            : 'opacity-0 group-hover/cell:opacity-100 group-focus-visible/cell:opacity-100 border-cyan-600/70 dark:border-cyan-400/70 bg-cyan-500/10'
+                            ? 'opacity-100 border-cyan-600 dark:border-cyan-400 bg-cyan-500/20 text-cyan-800 dark:text-cyan-200'
+                            : 'opacity-0 group-hover/cell:opacity-100 group-focus-visible/cell:opacity-100 border-cyan-600/70 dark:border-cyan-400/70 bg-cyan-500/10 text-cyan-700 dark:text-cyan-300'
                         }`}
-                      />
+                      >
+                        <Plus className="w-2.5 h-2.5" strokeWidth={2.5} />
+                      </span>
                     ) : null}
                   </button>
                 </td>
@@ -1490,29 +1626,59 @@ function FragmentRows({
 function CrosspointMarker({
   status,
   acked = false,
+  canDisconnect = false,
 }: {
   status: ResolvedSubscription['status'];
   acked?: boolean;
+  canDisconnect?: boolean;
 }) {
   const ring = acked ? 'ring-2 ring-emerald-400/80 dark:ring-emerald-300/70' : '';
   const base =
-    'w-[18px] h-[18px] rounded-[3px] text-white inline-flex items-center justify-center transition-transform duration-100 group-active/cell:scale-90';
+    'w-[18px] h-[18px] rounded-[3px] text-white inline-flex items-center justify-center transition-all duration-100 group-active/cell:scale-90';
+  const disconnectOverlay = canDisconnect ? (
+    <X
+      className="w-3 h-3 hidden group-hover/cell:block group-focus-visible/cell:block"
+      strokeWidth={3}
+      aria-hidden="true"
+    />
+  ) : null;
   if (status === 'connected') {
     return (
-      <span className={`${base} bg-emerald-700 ${ring}`}>
-        <Check className="w-3 h-3" strokeWidth={3} aria-hidden="true" />
+      <span
+        className={`${base} bg-emerald-700 ${canDisconnect ? 'group-hover/cell:bg-slate-700 group-focus-visible/cell:bg-slate-700' : ''} ${ring}`}
+      >
+        <Check
+          className={`w-3 h-3 ${canDisconnect ? 'group-hover/cell:hidden group-focus-visible/cell:hidden' : ''}`}
+          strokeWidth={3}
+          aria-hidden="true"
+        />
+        {disconnectOverlay}
       </span>
     );
   }
   if (status === 'multicast') {
     return (
-      <span className={`${base} bg-sky-700 font-mono text-[10px] font-semibold ${ring}`}>M</span>
+      <span
+        className={`${base} bg-sky-700 ${canDisconnect ? 'group-hover/cell:bg-slate-700 group-focus-visible/cell:bg-slate-700' : ''} font-mono text-[10px] font-semibold ${ring}`}
+      >
+        <span className={canDisconnect ? 'group-hover/cell:hidden group-focus-visible/cell:hidden' : ''}>
+          M
+        </span>
+        {disconnectOverlay}
+      </span>
     );
   }
   if (status === 'sample_rate_mismatch' || status === 'unresolved') {
     return (
-      <span className={`${base} bg-amber-600`}>
-        <AlertTriangle className="w-3 h-3" strokeWidth={2.4} aria-hidden="true" />
+      <span
+        className={`${base} bg-amber-600 ${canDisconnect ? 'group-hover/cell:bg-slate-700 group-focus-visible/cell:bg-slate-700' : ''}`}
+      >
+        <AlertTriangle
+          className={`w-3 h-3 ${canDisconnect ? 'group-hover/cell:hidden group-focus-visible/cell:hidden' : ''}`}
+          strokeWidth={2.4}
+          aria-hidden="true"
+        />
+        {disconnectOverlay}
       </span>
     );
   }
