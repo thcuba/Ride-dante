@@ -1,0 +1,46 @@
+name: Validate Workflows
+
+on:
+  push:
+    branches: ['main', 'master']
+    paths:
+      - '.github/workflows/**'
+      - '.github/dependabot.yml'
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - '.github/dependabot.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  actionlint:
+    name: Lint GitHub Actions & Dependabot
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install actionlint
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .tools
+          cd .tools
+          bash <(curl -fsSL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+
+      - name: Run actionlint on workflows
+        shell: bash
+        run: .tools/actionlint -color
+
+      - name: Validate dependabot.yml YAML syntax
+        shell: bash
+        run: |
+          if command -v ruby >/dev/null 2>&1; then
+            ruby -ryaml -e "d = YAML.safe_load(File.read('.github/dependabot.yml')); raise 'Invalid dependabot.yml' unless d.is_a?(Hash) && d['version'] == 2 && d['updates'].is_a?(Array) && !d['updates'].empty?; puts \"dependabot.yml OK: #{d['updates'].length} update rules\""
+          else
+            python3 -c "import yaml; d = yaml.safe_load(open('.github/dependabot.yml', encoding='utf-8')); assert d.get('version') == 2 and isinstance(d.get('updates'), list) and len(d['updates']) >= 1, 'Invalid dependabot.yml'; print('dependabot.yml OK:', len(d['updates']), 'update rules')"
+          fi

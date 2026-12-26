@@ -14,6 +14,7 @@
     "check:vsoundcard": "node packages/virtual-soundcard/scripts/check-isolation.mjs",
     "start": "node server.ts",
     "start:vsoundcard": "node packages/virtual-soundcard/src/standaloneServer.ts",
+    "test:e2e": "node scripts/e2e-integration.mjs",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit"

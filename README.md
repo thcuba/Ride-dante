@@ -134,9 +134,12 @@ The final executable is written to `build-win/out/DanteControlLinux-Setup-<versi
 | --- | --- | --- |
 | `.github/workflows/ci.yml` | Push to `main`/`master` and PRs | TypeScript lint, production build, and script validation for Dante Control Linux on Linux and Windows |
 | `.github/workflows/vsoundcard-ci.yml` | Changes to `packages/virtual-soundcard/**`, manual, or `workflow_call` | Independent Virtual Soundcard build, isolation verification, and `aes67-virtual-soundcard-<v>.tar.gz` + `.sha256` |
+| `.github/workflows/e2e-integration.yml` | Push to `main`/`master`, PRs, or manual | Live HTTP + UDP loopback E2E verification between Dante Control Linux and standalone Virtual Soundcard |
+| `.github/workflows/validate-workflows.yml` | Changes to `.github/workflows/**`, `.github/dependabot.yml`, PRs, or manual | Static linting of workflow files (`actionlint`) and YAML validation for Dependabot |
 | `.github/workflows/build-linux.yml` | Manual (`workflow_dispatch`) or `workflow_call` | `dante-control-linux-<v>-linux-x64.tar.gz` archive + `.sha256` |
 | `.github/workflows/build-windows-installer.yml` | Manual (`workflow_dispatch`) or `workflow_call` | `DanteControlLinux-Setup-<v>-x64.exe` installer + `.sha256` |
 | `.github/workflows/release.yml` | Tag push `v*` (e.g., `v1.0.0`) | Runs Linux, Windows, and standalone Virtual Soundcard builds and publishes a GitHub Release with artifacts and checksums |
+| `.github/dependabot.yml` | Weekly (Monday) | Automated update PRs for GitHub Actions and npm dependencies in both modules |
 
 > SmartScreen note: if the `.exe` installer is not signed with an Authenticode certificate, Windows Defender SmartScreen may show a warning on first launch.
 

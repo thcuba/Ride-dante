@@ -1,0 +1,60 @@
+name: E2E Integration (Dante Control + Virtual Soundcard)
+
+on:
+  push:
+    branches: ['main', 'master']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  e2e-udp-integration:
+    name: Live UDP E2E Integration
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Assert Node.js >= 22.18.0
+        shell: bash
+        run: node -e "const [maj,min]=process.versions.node.split('.').map(Number); if(!(maj>22||(maj===22&&min>=18))){console.error('Node >= 22.18.0 required, got '+process.version); process.exit(1);}"
+
+      - name: Verify Virtual Soundcard isolation
+        run: npm run check:vsoundcard
+
+      - name: Install root dependencies
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Install standalone Virtual Soundcard dependencies
+        working-directory: packages/virtual-soundcard
+        shell: bash
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+          else
+            npm install --no-audit --no-fund
+          fi
+
+      - name: Build Dante Control Linux frontend
+        run: npm run build
+
+      - name: Build standalone Virtual Soundcard frontend
+        working-directory: packages/virtual-soundcard
+        run: npm run build
+
+      - name: Run real HTTP + UDP E2E integration test
+        run: node scripts/e2e-integration.mjs
