@@ -107,7 +107,9 @@ app.use('/api/vsoundcard', createVirtualSoundcardRouter());
 
 if (fs.existsSync(path.join(distDir, 'index.html'))) {
   app.use(express.static(distDir));
-  app.get('*', (req, res, next) => {
+  // Express 5 (path-to-regexp v8) vuole la wildcard con un nome: '*' non e' piu' un path
+  // valido e lancia all'avvio. '/{*splat}' cattura anche la radice, '/*splat' no.
+  app.get('/{*splat}', (req, res, next) => {
     if (req.path.startsWith('/api/')) {
       next();
       return;
