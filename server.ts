@@ -1471,7 +1471,9 @@ async function startServer() {
   } else {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
-    app.get('*', (req, res) => {
+    // Express 5 (path-to-regexp v8) vuole la wildcard con un nome: '*' non e' piu' un path
+    // valido e lancia all'avvio. '/{*splat}' cattura anche la radice, '/*splat' no.
+    app.get('/{*splat}', (req, res) => {
       if (req.path.startsWith('/api/')) {
         res.status(404).json({ error: 'Endpoint API non trovato.' });
         return;
